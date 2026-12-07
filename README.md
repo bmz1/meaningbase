@@ -1,61 +1,281 @@
-# OntoSQL — Ontology-Driven Text-to-SQL SaaS (Internal + B2B2B)
+<div align="center">
 
-A multi-tenant semantic ontology and governed Text-to-SQL platform supporting **both Internal Analytics** (WorkOS AuthKit + RBAC) and **B2B2B Customer-Facing Embedded/MCP** (`POST /v1/embed/tokens` + fail-closed `sqlglot` CTE-Shadowing).
+# meaningbase
 
-## Architecture Overview
-* **Web Studio (`apps/web`):** TanStack Start (React 19) + **Vite+** (`vp`) + **TypeScript 7** + **Effect TS v4** server layer + **Tailwind CSS v4 & shadcn/ui (`dashboard-01`)** + `@workos/authkit-tanstack-react-start`
-* **API & Agent Core (`apps/api`):** FastAPI + PydanticAI (Multi-Provider + OpenRouter) + `sqlglot` CTE-Shadow Guard + PostgreSQL & ClickHouse Connectors + Gemini Decisions API (`google/gemini-decision-1`) + Gemini Embedding 2 (1024-dim MRL)
-* **Data Plane (`docker-compose.yml`):**
-  * **PostgreSQL 17 (`pgvector` + `tsvector` + RLS):** Internal ontology store + seeded multi-tenant `sample_airline` Postgres target DB
-  * **ClickHouse 24.8:** Seeded multi-tenant `sample_airline_events` OLAP target DB
-  * **Valkey 8:** 2-Tier semantic cache (shared SQL template cache + strictly isolated end-tenant result cache)
+**Ask your database questions in plain English and get answers you can trust, for your team and for your customers.**
 
-## Quick Start
+meaningbase turns a PostgreSQL or ClickHouse schema into a reviewed business model (an *ontology*),
+then answers questions with SQL built only from those definitions. Every query passes a
+fail-closed guard that limits each customer to their own rows. Self-hosted and open-source.
 
-1. **Copy environment variables:**
-   ```bash
-   cp .env.example .env
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Model providers](#model-providers) ·
+[Embedding for customers](#answer-questions-for-your-customers) · [MCP](#use-it-from-ai-agents-mcp) ·
+[Security](#security-model)
+
+</div>
+
+---
+
+## Why meaningbase
+
+Text-to-SQL demos are easy; text-to-SQL you can put in front of a CFO or a customer is not. Models
+guess at joins, invent metrics, and have no idea which rows a given user may see. meaningbase puts a
+**governed semantic layer** between the question and the database:
+
+- **Answers come from definitions you reviewed.** Concepts, metrics, business rules and joins are
+  drafted for you from the schema, then reviewed and published like code. The model can only use
+  what the published model contains, and says so when something is missing.
+- **Every answer shows how much to trust it.** *Verified answer* (matches a verified example
+  question), *Reviewed definitions* (built only on certified items), or *Unreviewed*.
+- **Customer data stays separated.** For embedded and API use, a guard rewrites every query so each
+  customer only reads their own rows. Unclassified tables are denied by default.
+- **It's yours.** Runs on your own servers with your own model provider: Gemini, OpenAI, Anthropic,
+  OpenRouter, or any OpenAI-compatible server such as LiteLLM, vLLM or Ollama.
+
+## Features
+
+| | |
+| --- | --- |
+| **Auto-drafted business model** | Profiles tables, columns, keys and sample values, then drafts concepts, subtypes, synonyms, metrics, rules and joins. Each concept is checked against the real schema. Works without a model too (schema-only draft). |
+| **Review and publish** | Edit definitions and joins, set what customers can see, test with real questions, save good answers as verified examples. A health check blocks publishing a model with broken links or SQL. |
+| **Conversational analyst** | Chat that explores the model, asks when a question is ambiguous, runs one governed query, and replies with a chart or table, a short summary, and suggested follow-ups. |
+| **Hybrid retrieval** | Full-text and vector search over the model, merged and expanded along joins, so large models stay focused. Verified examples are used as few-shot guidance, and an exact match skips the model entirely. |
+| **Trust and audit** | Trust badges, a collapsible "How I got this" trace, the exact SQL that ran, thumbs up/down feedback, and a provenance log of every question. |
+| **Customer-facing answers** | Short-lived scoped tokens for embedding the chat or calling the API on behalf of a customer. Results are cached per customer, never shared. |
+| **MCP server** | A stateless MCP bridge so AI agents can query governed data with the same guard. |
+| **Portable models** | Import and export the business model as Ossie YAML. |
+
+## How it works
+
+### 1. Build the business model
+
+```mermaid
+flowchart LR
+    A[Connect database] --> B[Profile schema<br/>tables, keys, samples]
+    B --> C[Draft model<br/>concepts, metrics, rules, joins]
+    C --> D[Review & test<br/>save verified examples]
+    D --> E{Health check}
+    E -- problems --> D
+    E -- ready --> F[Publish<br/>certified version]
+```
+
+1. **Connect** a PostgreSQL or ClickHouse database with a read-only account. The connection string
+   is stored encrypted.
+2. **Profile** reads tables, columns, primary and foreign keys, a few sample values, and proposes
+   which column identifies each customer (the tenant column).
+3. **Draft** asks your generation model for a structured model, links every concept to a real
+   table, and indexes it for full-text and vector search.
+4. **Review and test** in the Studio. Good answers become verified examples.
+5. **Publish** certifies every item. Publishing is refused while the health check finds errors.
+
+### 2. Answer a question
+
+```mermaid
+flowchart LR
+    Q[Question] --> S[Search the model<br/>hybrid retrieval]
+    S --> X[Explore<br/>concepts, joins, examples]
+    X --> G[Generate SQL<br/>from reviewed definitions]
+    G --> R[Guard<br/>tenant scope, row limits]
+    R --> DB[(Read-only<br/>query)]
+    DB --> A[Answer<br/>chart, summary, trust badge]
+```
+
+The agent only sees the parts of the model the caller may see, uses defined joins rather than
+guessing, and every statement goes through `guard_and_rewrite_sql` before it reaches the database.
+
+## Quick start
+
+You need Docker and an API key for a model provider (or a local OpenAI-compatible server).
+
+```bash
+git clone https://github.com/bmz1/meaningbase.git && cd meaningbase
+cp .env.self-host.example .env.self-host
+```
+
+Fill in `.env.self-host`. Generate each secret separately:
+
+```bash
+openssl rand -hex 32                          # ONTOSQL_DB_PASSWORD, B2B2B_JWT_SECRET,
+                                              # ONTOSQL_STUDIO_PASSWORD, ONTOSQL_STUDIO_API_TOKEN
+openssl rand -base64 32 | tr '+/' '-_'        # DSN_ENCRYPTION_KEY (keep it for upgrades and restores)
+```
+
+Add at least one provider key (for example `GEMINI_API_KEY` or `OPENROUTER_API_KEY`), then start
+the stack with the Titanic sample database:
+
+```bash
+docker compose --env-file .env.self-host -f compose.self-host.yml --profile titanic up --build -d
+```
+
+Open <http://localhost:3000> and sign in with `ONTOSQL_STUDIO_USER` / `ONTOSQL_STUDIO_PASSWORD`.
+
+### Try it with the Titanic dataset
+
+1. **Data sources → Add data source → PostgreSQL**, name it `titanic`, and use:
+   ```text
+   postgresql://titanic_reader:titanic_readonly@titanic:5432/titanic
    ```
-2. **Start local Postgres 17 (`pgvector`), ClickHouse, and Valkey:**
-   ```bash
-   just infra
-   ```
-3. **Run database migrations & start the FastAPI backend (`:8000`):**
-   ```bash
-   just migrate
-   just api
-   ```
-4. **Start the TanStack Start + Vite+ frontend (`:3000`):**
-   ```bash
-   just web
-   ```
-5. **Run all verification checks (API leak tests + Vite+ `vp check` & `vp build`):**
-   ```bash
-   just check
-   ```
+2. Select the `titanic` schema, then **Business model → Generate draft**.
+3. In **Test questions**, ask and compare with the known answers:
 
-## Self-host OntoSQL
+   | Question | Expected |
+   | --- | --- |
+   | How many passengers survived? | 342 of 891 |
+   | What was the survival rate by passenger class? | First 63.0%, second 47.3%, third 24.2% |
+   | Which embarkation port had the most passengers? | Southampton, 644 |
 
-The self-host Compose stack runs the Studio, FastAPI, PostgreSQL, and Valkey on your server. It provisions the built-in PostgreSQL airline sample, runs migrations before startup, and exposes the Studio on loopback. The standalone Studio uses one operator login and one workspace.
+4. Save a good answer as a verified example, **Publish**, then use **Ask**.
 
-1. Copy `.env.self-host.example` to `.env.self-host`. Use a separate `openssl rand -hex 32` value for each of the database password, JWT secret, Studio password, and Studio API token. Generate the DSN encryption key with `openssl rand -base64 32 | tr '+/' '-_'`. Keep the encryption key when upgrading or restoring backups.
-2. Run `docker compose --env-file .env.self-host -f compose.self-host.yml up --build -d`.
-3. Open `http://localhost:3000` and sign in with the Studio credentials. For remote use, put an HTTPS reverse proxy or authenticated private tunnel in front of the Studio listener.
-4. Open **Settings → Generation model** to select a provider and model for business model drafting and SQL generation. For OpenRouter, search its model catalog by name or enter a model ID manually. Under **Decision model (System One)**, use the same `OPENROUTER_API_KEY` to pick a decision model, such as Jev 1.14 or Gemini Decision 1, for connected-source questions. **Server default** uses `DECISION_PROVIDER` and `DECISION_MODEL`. Under **Reranker**, you can choose an OpenRouter model to shortlist ontology items before the decision check. Provider credentials and embedding settings are managed in the API environment.
+The passenger data comes from the CC0 [`titanic` R package](https://cran.r-project.org/package=titanic),
+pinned to [this revision](https://github.com/paulhendricks/titanic/blob/53be2fd391100044594de004d559858077a10c43/inst/data-raw/train.csv).
 
-The API, PostgreSQL, and Valkey listen on the Compose network. For programmatic access, route the required endpoints through your authenticated gateway. The MCP bridge remains a separately runnable process with a scoped caller token and the API URL. Its tools accept the published `version_id` for connected sources.
+> The Studio listens on `127.0.0.1` only. For remote access, put an HTTPS reverse proxy or an
+> authenticated private tunnel in front of it.
 
-## Test with Titanic passenger data
+## Model providers
 
-The `titanic` Compose service loads 891 passengers with known survival outcomes, plus passenger-class and embarkation-port tables joined by foreign keys. The passenger data comes from the CC0 [`titanic` R package](https://cran.r-project.org/package=titanic), pinned to [this source revision](https://github.com/paulhendricks/titanic/blob/53be2fd391100044594de004d559858077a10c43/inst/data-raw/train.csv).
+Provider keys and server addresses live in the API environment. Pick the generation model in
+**Settings**, or set defaults with `LLM_MODEL_SQL_GEN` and `LLM_MODEL_DRAFT_ONTOLOGY` using
+`<provider>:<model>`.
 
-| OntoSQL API runs | Start the fixture | Read-only connection string |
+| Provider | Setting | Model example |
 | --- | --- | --- |
-| On your host | `docker compose up -d --wait titanic` | `postgresql://titanic_reader:titanic_readonly@127.0.0.1:5433/titanic` |
-| In the self-hosted Compose stack | `docker compose --env-file .env.self-host -f compose.self-host.yml --profile titanic up -d --wait titanic` | `postgresql://titanic_reader:titanic_readonly@titanic:5432/titanic` |
+| Google Gemini | `GEMINI_API_KEY` | `google-gla:gemini-4-hydrogen` |
+| OpenAI | `OPENAI_API_KEY` | `openai:<model>` |
+| Anthropic | `ANTHROPIC_API_KEY` | `anthropic:<model>` |
+| OpenRouter | `OPENROUTER_API_KEY` | `openrouter:<vendor>/<model>` (searchable in Settings) |
+| OpenAI-compatible | `OPENAI_COMPATIBLE_BASE_URL`, optional `OPENAI_COMPATIBLE_API_KEY` | `litellm:<model>` or `openai-compatible:<model>` |
 
-In **Data sources → Add data source**, choose **PostgreSQL**, name it **Titanic**, paste the connection string, and select the `titanic` schema. Build the model, then try these questions under **Test questions**.
+### LiteLLM, vLLM, Ollama and LM Studio
 
-- How many passengers in the dataset survived? **342 of 891**.
-- What was the survival rate by passenger class? **First 62.96%, second 47.28%, third 24.24%**.
-- Which embarkation port had the most passengers? **Southampton, 644**.
+Point meaningbase at any server that speaks the OpenAI API. The base URL includes the API prefix:
+
+```bash
+# LiteLLM proxy
+OPENAI_COMPATIBLE_BASE_URL=http://host.docker.internal:4000/v1
+OPENAI_COMPATIBLE_API_KEY=sk-your-litellm-key
+LLM_MODEL_SQL_GEN=litellm:my-model-alias
+
+# Ollama, fully local (no key needed)
+OPENAI_COMPATIBLE_BASE_URL=http://host.docker.internal:11434/v1
+LLM_MODEL_SQL_GEN=openai-compatible:qwen2.5-coder:32b
+```
+
+Use `host.docker.internal` when the model server runs on the Docker host; use
+`http://localhost:...` when running the API directly. The URL is read only from server
+configuration, never from requests.
+
+### Embeddings and decision model
+
+- **Embeddings** power vector search: `EMBEDDING_PROVIDER` is `gemini` (default), `openrouter`,
+  `openai` or `openai_compatible`, with `EMBEDDING_MODEL`. The index uses 1024 dimensions, so pick
+  a model that can return at least that many. Without embeddings, search falls back to full text.
+- **Decision model** checks whether a question is answerable and reranks candidates:
+  `DECISION_PROVIDER` (`gemini`, `openrouter`, `typesafe`) and `DECISION_MODEL`, or choose one in
+  **Settings**.
+
+All settings are documented in [`.env.example`](.env.example).
+
+## Answer questions for your customers
+
+Your backend mints a short-lived token for one customer. Its claims fill the tenant filters you set
+under **Customer access** (the sample airline filters on `airline_org_id`):
+
+```bash
+curl -X POST http://localhost:8000/v1/embed/tokens \
+  -H "Authorization: Bearer $ONTOSQL_STUDIO_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"end_tenant_id": "acme", "claims": {"airline_org_id": "acme"}, "ttl_seconds": 3600}'
+```
+
+Send the token as `X-Embed-Token` with each request:
+
+```bash
+curl -X POST http://localhost:8000/v1/ask \
+  -H "X-Embed-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"question": "How many bookings did we have last month?", "version_id": "<published version id>"}'
+```
+
+The examples use the local development API on `:8000`. The self-host stack keeps the API on the
+Compose network, so call it from a service on that network or route it through your authenticated
+gateway. With a customer token, only items and tables marked for customers are visible, and every
+table is rewritten to that customer's rows. **Customer access** in the Studio lets you preview exactly what a
+customer sees.
+
+## Use it from AI agents (MCP)
+
+`apps/mcp` is a stateless [MCP](https://modelcontextprotocol.io) server. It holds no database
+credentials or model keys; it forwards the caller's token to the API.
+
+| Tool | What it does |
+| --- | --- |
+| `find_concepts` | List the certified concepts, rules and tables the caller may see |
+| `check_answerable` | Check whether the model covers a question before running SQL |
+| `ask_governed_sql` | Answer a question with guarded, read-only SQL |
+| `preview_tenant_isolation` | Show how the guard rewrites a SQL statement for a customer |
+| `get_provenance_audit` | Recent questions and what each one used |
+
+```bash
+ONTOSQL_API_URL=http://127.0.0.1:8000 ONTOSQL_EMBED_TOKEN=<token> just mcp   # streamable HTTP on :3003
+```
+
+## Security model
+
+- **Fail closed.** Customer SQL must pass `guard_and_rewrite_sql` with the customer's verified
+  claims. Each table is shadowed by a filtered CTE, unclassified tables are denied, row limits apply
+  to every branch of `UNION`/`INTERSECT`/`EXCEPT`, and references to internal `__scoped_*` names are
+  rejected.
+- **Read-only execution** with statement timeouts on every query.
+- **Caching never mixes customers.** The shared cache holds SQL templates only, re-scoped for every
+  caller. Result caches are keyed by workspace, customer, claims, model version and scoped SQL.
+- **No silent fallbacks.** A model version that fails to load returns an error instead of falling
+  back to sample data.
+- **Secrets stay server-side.** Connection strings are encrypted at rest; provider keys never reach
+  the browser; the MCP server holds no credentials. Workspace data is isolated with PostgreSQL
+  row-level security.
+
+Run the leak audit from the Studio's `/security` page or `POST /v1/evals/leak-audit`; it replays a
+suite of cross-tenant attacks against the guard.
+
+## Local development
+
+Requirements: Docker, [uv](https://docs.astral.sh/uv/), Node.js, and [just](https://just.systems).
+
+```bash
+cp .env.example .env
+just infra      # PostgreSQL 17 + pgvector, ClickHouse, Valkey, sample databases
+just migrate    # database migrations
+just api        # FastAPI on :8000 (reload on change)
+just web        # Studio on :3000
+just check      # API tests, web lint/typecheck, web build
+```
+
+In development (the default `ENVIRONMENT`) with no WorkOS key, the API signs you in to a local
+workspace. Run
+`just` to list every recipe.
+
+### Repository layout
+
+```text
+apps/api   FastAPI service: connectors, ontology drafting and health, hybrid retrieval,
+           chat agent (PydanticAI capabilities), SQL guard, cache, audit, migrations
+apps/web   Studio: TanStack Start, React 19, Tailwind v4, Effect, AI SDK chat UI
+apps/mcp   Stateless MCP bridge
+sample-data  Airline (PostgreSQL + ClickHouse) and Titanic sample databases
+```
+
+### Stack
+
+FastAPI · PydanticAI · sqlglot · PostgreSQL 17 + pgvector · ClickHouse · Valkey · TanStack Start ·
+React 19 · Vercel AI SDK · Tailwind CSS v4 · FastMCP
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a pull request, run `just check`, and read
+[`AGENTS.md`](AGENTS.md) for the engineering rules, especially the security invariants: changes to
+the guard, cache or auth need tests for the failure paths, not just the happy path.
+
+## Status and license
+
+meaningbase is early-stage software under active development; expect breaking changes between
+versions. It is released under the [MIT License](LICENSE).

@@ -1,4 +1,7 @@
 @import 'tailwindcss';
+/* Fonts ship with the app (no font CDN), so self-hosted installs make no third-party requests. */
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
 
 @theme inline {
   --color-background: var(--background);
@@ -25,6 +28,17 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-highlight: var(--highlight);
+  --color-highlight-foreground: var(--highlight-foreground);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -32,30 +46,40 @@
 }
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0.015 260);
+  /* meaningbase "ink & saffron": iris ink for actions, saffron for highlights, warm paper neutrals. */
+  --background: oklch(0.988 0.006 85);
+  --foreground: oklch(0.2 0.03 276);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0.015 260);
+  --card-foreground: oklch(0.2 0.03 276);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0.015 260);
-  --primary: oklch(0.205 0.025 262);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.965 0.004 255);
-  --secondary-foreground: oklch(0.205 0.025 262);
-  --muted: oklch(0.965 0.004 255);
-  --muted-foreground: oklch(0.5 0.015 258);
-  --accent: oklch(0.955 0.008 255);
-  --accent-foreground: oklch(0.205 0.025 262);
-  --destructive: oklch(0.577 0.245 27.325);
+  --popover-foreground: oklch(0.2 0.03 276);
+  --brand: oklch(0.48 0.2 278);
+  --brand-foreground: oklch(0.985 0.005 278);
+  --primary: oklch(0.48 0.2 278);
+  --primary-foreground: oklch(0.985 0.005 278);
+  --highlight: oklch(0.8 0.15 75);
+  --highlight-foreground: oklch(0.28 0.06 60);
+  --secondary: oklch(0.955 0.02 278);
+  --secondary-foreground: oklch(0.36 0.15 278);
+  --muted: oklch(0.962 0.006 85);
+  --muted-foreground: oklch(0.5 0.02 270);
+  --accent: oklch(0.95 0.025 278);
+  --accent-foreground: oklch(0.36 0.15 278);
+  --destructive: oklch(0.577 0.215 27);
   --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.91 0.006 255);
-  --input: oklch(0.91 0.006 255);
-  --ring: oklch(0.55 0.14 255);
-  --sidebar: oklch(0.975 0.003 255);
-  --sidebar-foreground: oklch(0.22 0.015 260);
-  --sidebar-border: oklch(0.91 0.006 255);
-  --sidebar-accent: oklch(0.935 0.008 255);
-  --sidebar-accent-foreground: oklch(0.145 0.015 260);
+  --border: oklch(0.91 0.008 85);
+  --input: oklch(0.89 0.01 85);
+  --ring: oklch(0.6 0.17 278);
+  --sidebar: oklch(0.968 0.008 85);
+  --sidebar-foreground: oklch(0.28 0.03 276);
+  --sidebar-border: oklch(0.91 0.008 85);
+  --sidebar-accent: oklch(0.93 0.03 278);
+  --sidebar-accent-foreground: oklch(0.3 0.13 278);
+  --chart-1: oklch(0.48 0.2 278);
+  --chart-2: oklch(0.76 0.15 70);
+  --chart-3: oklch(0.6 0.11 185);
+  --chart-4: oklch(0.63 0.17 15);
+  --chart-5: oklch(0.55 0.03 270);
   --radius: 0.625rem;
 }
 
@@ -64,7 +88,18 @@
     @apply border-border;
   }
   body {
-    @apply bg-sidebar text-foreground antialiased;
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    @apply bg-sidebar font-sans text-foreground antialiased;
+  }
+  /* Page titles use the display serif; everything else stays in Geist. */
+  h1 {
+    @apply font-semibold tracking-tight;
+  }
+  code,
+  pre,
+  kbd {
+    @apply font-mono;
+  }
+  ::selection {
+    background: oklch(0.8 0.15 75 / 0.35);
   }
 }

@@ -219,7 +219,7 @@ export function OntologyChat({
               <p className="mt-1 text-sm text-muted-foreground">
                 {versionId
                   ? sourceLabel
-                  : 'Pick a sample question to see how OntoSQL explains an answer.'}
+                  : 'Pick a sample question to see how meaningbase explains an answer.'}
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 {(starterQuestions ?? (versionId ? [] : sampleQuestions)).map((question) => (

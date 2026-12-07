@@ -41,7 +41,7 @@ function SourcePage() {
         <Link to="/sources" className="text-sm underline underline-offset-4">
           Data sources
         </Link>
-        <h1 className="text-xl font-semibold">
+        <h1 className="text-xl">
           {isLoading ? 'Loading data source…' : 'Data source unavailable'}
         </h1>
         {!isLoading && (
@@ -156,7 +156,7 @@ function SourceDashboard({
           <span aria-current="page">{source.name}</span>
         </nav>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">{source.name}</h1>
+          <h1 className="text-2xl">{source.name}</h1>
           <Badge variant="outline">
             {source.dialect === 'postgres' ? 'PostgreSQL' : 'ClickHouse'}
           </Badge>

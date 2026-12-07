@@ -135,7 +135,7 @@ class OpenRouterLlmProvider(LlmProvider):
     def build_model(self, model_name: str) -> tuple[Model, ModelSettings | None]:
         provider = OpenRouterProvider(
             api_key=self._api_key,
-            app_title="OntoSQL Semantic Ontology SaaS",
+            app_title="meaningbase Semantic Ontology SaaS",
         )
         settings = OpenRouterModelSettings(
             openrouter_provider={"allow_fallbacks": True, "data_collection": "deny"}

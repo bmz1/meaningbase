@@ -83,7 +83,7 @@ function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-5 py-8 lg:px-8">
-      <h1 className="text-2xl font-semibold">Settings</h1>
+      <h1 className="text-2xl">Settings</h1>
       <section
         id="generation"
         className="max-w-2xl space-y-5 rounded-xl border border-border p-5 sm:p-6"
@@ -190,7 +190,7 @@ function SettingsPage() {
               ))}
             </div>
             <p className="text-xs text-muted-foreground">
-              Manage API keys and server addresses on your OntoSQL server.
+              Manage API keys and server addresses on your meaningbase server.
             </p>
             <div className="flex items-center gap-3">
               <Button disabled={busy || Boolean(provider && !model.trim())}>

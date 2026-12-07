@@ -1,4 +1,4 @@
-"""Centralized domain type aliases and structured TypedDict contracts for OntoSQL."""
+"""Centralized domain type aliases and structured TypedDict contracts for meaningbase."""
 
 from __future__ import annotations
 

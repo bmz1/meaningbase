@@ -625,7 +625,7 @@ wheels = [
 ]
 
 [[package]]
-name = "ontosql-mcp"
+name = "meaningbase-mcp"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

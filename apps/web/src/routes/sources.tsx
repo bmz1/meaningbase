@@ -23,9 +23,7 @@ function SourcesPage() {
     >
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {adding ? 'Add data source' : 'Data sources'}
-          </h1>
+          <h1 className="text-2xl">{adding ? 'Add data source' : 'Data sources'}</h1>
           {!adding && (
             <p className="mt-1 text-sm text-muted-foreground">
               Connect a database, review its business model, and make it available in Ask.

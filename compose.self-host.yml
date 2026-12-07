@@ -41,7 +41,7 @@ services:
 
   migrate:
     build: ./apps/api
-    image: ontosql-api:local
+    image: meaningbase-api:local
     environment: &api-env
       ENVIRONMENT: production
       DATABASE_URL: postgresql+asyncpg://onto:${ONTOSQL_DB_PASSWORD}@postgres:5432/semantic_ontology
@@ -56,6 +56,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      OPENAI_COMPATIBLE_BASE_URL: ${OPENAI_COMPATIBLE_BASE_URL:-}
+      OPENAI_COMPATIBLE_API_KEY: ${OPENAI_COMPATIBLE_API_KEY:-}
       LLM_MODEL_SQL_GEN: ${LLM_MODEL_SQL_GEN:-google-gla:gemini-4-hydrogen}
       AUTO_DRAFT_TIMEOUT_SECONDS: ${AUTO_DRAFT_TIMEOUT_SECONDS:-180}
       LLM_MODEL_DRAFT_ONTOLOGY: ${LLM_MODEL_DRAFT_ONTOLOGY:-google-gla:gemini-4-hydrogen}
@@ -69,8 +71,11 @@ services:
     command: [".venv/bin/alembic", "upgrade", "head"]
 
   api:
-    image: ontosql-api:local
+    image: meaningbase-api:local
     environment: *api-env
+    extra_hosts:
+      # Lets OPENAI_COMPATIBLE_BASE_URL reach a model server on the host (e.g. Ollama) on Linux too.
+      - "host.docker.internal:host-gateway"
     depends_on:
       migrate:
         condition: service_completed_successfully

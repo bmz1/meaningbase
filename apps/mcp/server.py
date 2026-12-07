@@ -1,9 +1,9 @@
-"""Stateless Dual-Mode & White-Label B2B2B FastMCP Server for OntoSQL.
+"""Stateless Dual-Mode & White-Label B2B2B FastMCP Server for meaningbase.
 
 Mirrors the NVIDIA/auto-ontology-mcp security architecture:
 - Maintains ZERO direct database credentials or LLM keys.
 - Acts as a thin HTTP bridge forwarding caller tokens (WorkOS Bearer for Internal mode,
-  or minted X-Embed-Token JWT for White-Label B2B2B customer agents) to the OntoSQL API.
+  or minted X-Embed-Token JWT for White-Label B2B2B customer agents) to the meaningbase API.
 - Exposes governed ontology discovery, answerability checks, CTE-shadowed Text-to-SQL,
   and Provenance auditing over Streamable HTTP (default port 3003).
 """
@@ -65,7 +65,7 @@ class McpSettings:
 settings = McpSettings.from_env()
 
 mcp = FastMCP(
-    name="OntoSQL Governed Ontology MCP",
+    name="meaningbase Governed Ontology MCP",
     instructions=(
         "Use find_concepts to inspect certified business concepts and rules before querying. "
         "Use check_answerable to verify coverage, then call ask_governed_sql to execute "
@@ -115,7 +115,7 @@ async def _api_request(
     params: dict[str, Any] | None = None,
     timeout: float = 15.0,
 ) -> httpx.Response:
-    """Send an HTTP request to OntoSQL API with pooled connections and transient retry + jitter."""
+    """Send an HTTP request to meaningbase API with pooled connections and transient retry + jitter."""
     client = _get_http_client()
     url = f"{settings.api_base_url}{path}"
     headers = _auth_headers(embed_token)

@@ -162,7 +162,7 @@ Authorization: Bearer sk_live_workspace_xxx
             <pre className="overflow-x-auto rounded-lg border border-border bg-muted p-3 font-mono text-xs">
               {`{
   "mcpServers": {
-    "ontosql": {
+    "meaningbase": {
       "url": "http://127.0.0.1:3003/mcp"
     }
   }

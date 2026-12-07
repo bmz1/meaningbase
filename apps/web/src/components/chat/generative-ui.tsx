@@ -438,7 +438,7 @@ export function GovernedSqlResultCard({
                   data={normalizedChartData}
                   margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
                   <YAxis
                     tick={{ fontSize: 11 }}
@@ -451,7 +451,7 @@ export function GovernedSqlResultCard({
                     ]}
                     contentStyle={{
                       borderRadius: '8px',
-                      border: '1px solid #e4e4e7',
+                      border: '1px solid var(--border)',
                       fontSize: '12px',
                     }}
                   />
@@ -461,7 +461,7 @@ export function GovernedSqlResultCard({
                       type="monotone"
                       dataKey={yk}
                       name={yk}
-                      stroke={idx === 0 ? '#0f172a' : '#0284c7'}
+                      stroke={`var(--chart-${(idx % 5) + 1})`}
                       strokeWidth={2}
                       dot={{ r: 3 }}
                     />
@@ -472,7 +472,7 @@ export function GovernedSqlResultCard({
                   data={normalizedChartData}
                   margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
                   <YAxis
                     tick={{ fontSize: 11 }}
@@ -485,7 +485,7 @@ export function GovernedSqlResultCard({
                     ]}
                     contentStyle={{
                       borderRadius: '8px',
-                      border: '1px solid #e4e4e7',
+                      border: '1px solid var(--border)',
                       fontSize: '12px',
                     }}
                   />
@@ -494,7 +494,7 @@ export function GovernedSqlResultCard({
                       key={yk}
                       dataKey={yk}
                       name={yk}
-                      fill={idx === 0 ? '#0f172a' : '#0284c7'}
+                      fill={`var(--chart-${(idx % 5) + 1})`}
                       radius={[6, 6, 0, 0]}
                     />
                   ))}
