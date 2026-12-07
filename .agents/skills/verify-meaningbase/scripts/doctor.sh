@@ -14,7 +14,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "=== OntoSQL Verification Doctor ==="
+echo "=== meaningbase Verification Doctor ==="
 echo "API_URL: $API_URL"
 echo "WEB_URL: $WEB_URL"
 

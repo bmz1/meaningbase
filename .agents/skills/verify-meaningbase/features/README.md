@@ -1,4 +1,4 @@
-# OntoSQL Feature Verification Map
+# meaningbase Feature Verification Map
 
 ## Scope & Primary Surface
 - **Primary Surface:** TanStack Start + Vite+ (`apps/web`, routed shadcn/ui `dashboard-01` studio: `/`, `/sources`, `/annotate`, `/ontology`, `/chat`, `/security`) backed by Effect TS v4 server functions and Vercel AI SDK v7 (`POST /api/chat` → `POST /v1/chat/vercel`) calling FastAPI (`apps/api`).
@@ -7,7 +7,7 @@
 ## Baseline Prerequisites
 1. **Isolated Instance:** API on `127.0.0.1:18000` (`API_PORT=18000`), Web on `127.0.0.1:13000` (`WEB_PORT=13000`, `BACKEND_URL=http://127.0.0.1:18000`), owned PIDs recorded in `$RUN_DIR`.
 2. **Authentication:** Internal mode uses WorkOS AuthKit (or local dev steward bypass when `WORKOS_API_KEY` is unset); B2B2B mode uses short-lived JWTs minted via `POST /v1/embed/tokens`.
-3. **Doctor Check:** Run `.agents/skills/verify-ontosql/scripts/doctor.sh --api-url http://127.0.0.1:$API_PORT --web-url http://127.0.0.1:$WEB_PORT --pid-dir "$RUN_DIR"` and save stdout to `$EVIDENCE_DIR/doctor.txt`.
+3. **Doctor Check:** Run `.agents/skills/verify-meaningbase/scripts/doctor.sh --api-url http://127.0.0.1:$API_PORT --web-url http://127.0.0.1:$WEB_PORT --pid-dir "$RUN_DIR"` and save stdout to `$EVIDENCE_DIR/doctor.txt`.
 4. **Optional Live DB Fixtures:** Features marked *Requires Docker* need `just infra && just migrate` (seeded `sample_airline` Postgres + `sample_airline_events` ClickHouse).
 
 ## Driving Conventions & Baseline Restoration

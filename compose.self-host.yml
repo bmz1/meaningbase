@@ -3,7 +3,7 @@ services:
     image: pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: onto
-      POSTGRES_PASSWORD: ${ONTOSQL_DB_PASSWORD:?Set ONTOSQL_DB_PASSWORD}
+      POSTGRES_PASSWORD: ${MEANINGBASE_DB_PASSWORD:?Set MEANINGBASE_DB_PASSWORD}
       POSTGRES_DB: semantic_ontology
     volumes:
       - onto_metadata:/var/lib/postgresql/data
@@ -44,13 +44,13 @@ services:
     image: meaningbase-api:local
     environment: &api-env
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+asyncpg://onto:${ONTOSQL_DB_PASSWORD}@postgres:5432/semantic_ontology
-      DATABASE_URL_SYNC: postgresql+psycopg://onto:${ONTOSQL_DB_PASSWORD}@postgres:5432/semantic_ontology
+      DATABASE_URL: postgresql+asyncpg://onto:${MEANINGBASE_DB_PASSWORD}@postgres:5432/semantic_ontology
+      DATABASE_URL_SYNC: postgresql+psycopg://onto:${MEANINGBASE_DB_PASSWORD}@postgres:5432/semantic_ontology
       VALKEY_URL: redis://valkey:6379/0
       SAMPLE_POSTGRES_DSN: postgresql://onto_readonly:onto_readonly_pass@postgres:5432/sample_airline
       DSN_ENCRYPTION_KEY: ${DSN_ENCRYPTION_KEY:?Set DSN_ENCRYPTION_KEY}
       B2B2B_JWT_SECRET: ${B2B2B_JWT_SECRET:?Set B2B2B_JWT_SECRET}
-      STUDIO_API_TOKEN: ${ONTOSQL_STUDIO_API_TOKEN:?Set ONTOSQL_STUDIO_API_TOKEN}
+      STUDIO_API_TOKEN: ${MEANINGBASE_STUDIO_API_TOKEN:?Set MEANINGBASE_STUDIO_API_TOKEN}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -92,11 +92,11 @@ services:
     build: ./apps/web
     environment:
       BACKEND_URL: http://api:8000
-      ONTOSQL_STUDIO_USER: ${ONTOSQL_STUDIO_USER:-operator}
-      ONTOSQL_STUDIO_PASSWORD: ${ONTOSQL_STUDIO_PASSWORD:?Set ONTOSQL_STUDIO_PASSWORD}
-      ONTOSQL_STUDIO_API_TOKEN: ${ONTOSQL_STUDIO_API_TOKEN:?Set ONTOSQL_STUDIO_API_TOKEN}
+      MEANINGBASE_STUDIO_USER: ${MEANINGBASE_STUDIO_USER:-operator}
+      MEANINGBASE_STUDIO_PASSWORD: ${MEANINGBASE_STUDIO_PASSWORD:?Set MEANINGBASE_STUDIO_PASSWORD}
+      MEANINGBASE_STUDIO_API_TOKEN: ${MEANINGBASE_STUDIO_API_TOKEN:?Set MEANINGBASE_STUDIO_API_TOKEN}
     ports:
-      - "127.0.0.1:${ONTOSQL_WEB_PORT:-3000}:3000"
+      - "127.0.0.1:${MEANINGBASE_WEB_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy

@@ -1,11 +1,11 @@
 ---
-name: verify-ontosql
-description: Launch OntoSQL (FastAPI + TanStack Start/Vite+ + optional Docker Postgres/ClickHouse/Valkey), exercise real Internal and B2B2B ontology/Text-to-SQL journeys, verify cross-tenant isolation, and capture durable evidence. Use when verifying UI flows, API behavior, or B2B2B security boundaries in this repository.
+name: verify-meaningbase
+description: Launch meaningbase (FastAPI + TanStack Start/Vite+ + optional Docker Postgres/ClickHouse/Valkey), exercise real Internal and B2B2B ontology/Text-to-SQL journeys, verify cross-tenant isolation, and capture durable evidence. Use when verifying UI flows, API behavior, or B2B2B security boundaries in this repository.
 ---
 
-# Verify OntoSQL
+# Verify meaningbase
 
-Repository-local verification skill for **OntoSQL** (Ontology-Driven Text-to-SQL SaaS supporting both **Internal WorkOS** and **B2B2B Embedded/MCP** modes).
+Repository-local verification skill for **meaningbase** (Ontology-Driven Text-to-SQL SaaS supporting both **Internal WorkOS** and **B2B2B Embedded/MCP** modes).
 
 Read [features/README.md](features/README.md) and the relevant feature file **before** driving the app.
 
@@ -21,8 +21,8 @@ Read [features/README.md](features/README.md) and the relevant feature file **be
 Run on dedicated verification ports (`API_PORT=18000`, `WEB_PORT=13000`) with a run-owned scratch directory so you never disturb a developer's running `:8000` / `:3000` servers.
 
 ```bash
-export RUN_DIR="$(mktemp -d /tmp/verify-ontosql-run.XXXXXX)"
-export EVIDENCE_DIR="${EVIDENCE_DIR:-/tmp/verify-ontosql-evidence-$(date +%Y%m%d-%H%M%S)}"
+export RUN_DIR="$(mktemp -d /tmp/verify-meaningbase-run.XXXXXX)"
+export EVIDENCE_DIR="${EVIDENCE_DIR:-/tmp/verify-meaningbase-evidence-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$EVIDENCE_DIR"
 export API_PORT=18000
 export WEB_PORT=13000
@@ -76,7 +76,7 @@ done
 Run before driving features and whenever behavior looks unexpected:
 
 ```bash
-.agents/skills/verify-ontosql/scripts/doctor.sh \
+.agents/skills/verify-meaningbase/scripts/doctor.sh \
   --api-url "http://127.0.0.1:$API_PORT" \
   --web-url "http://127.0.0.1:$WEB_PORT" \
   --pid-dir "$RUN_DIR"

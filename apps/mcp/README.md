@@ -18,4 +18,4 @@ just mcp
   }
 }
 ```
-Set `ONTOSQL_EMBED_TOKEN=<minted_et_jwt>` before launching to lock the MCP server to a specific B2B2B end-tenant (e.g., `skyline_air`), or leave unset in local dev for Internal WorkOS mode.
+Set `MEANINGBASE_EMBED_TOKEN=<minted_et_jwt>` before launching to lock the MCP server to a specific B2B2B end-tenant (e.g., `skyline_air`), or leave unset in local dev for Internal WorkOS mode.

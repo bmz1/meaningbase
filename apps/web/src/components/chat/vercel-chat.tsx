@@ -139,7 +139,7 @@ export function VercelChat({
   )
 
   // Isolate chat thread per model version, mode & tenant so B2B2B contexts never mix
-  const chatId = `ontosql-${versionId ?? 'sample'}-${mode}-${mode === 'b2b2b' ? activeTenant : 'internal'}`
+  const chatId = `meaningbase-${versionId ?? 'sample'}-${mode}-${mode === 'b2b2b' ? activeTenant : 'internal'}`
 
   const { messages, sendMessage, status, stop, error, setMessages, clearError } = useChat({
     id: chatId,

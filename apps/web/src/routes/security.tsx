@@ -272,8 +272,8 @@ function SecurityPage() {
       "command": "just",
       "args": ["mcp"],
       "env": {
-        "ONTOSQL_API_URL": "http://localhost:8000",
-        "ONTOSQL_EMBED_TOKEN": "<minted-b2b2b-jwt>"
+        "MEANINGBASE_API_URL": "http://localhost:8000",
+        "MEANINGBASE_EMBED_TOKEN": "<minted-b2b2b-jwt>"
       }
     }
   }

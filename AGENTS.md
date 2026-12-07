@@ -50,7 +50,7 @@ Run before concluding changes:
 - **Wire & Document All Knobs**: Every setting (timeouts, row limits, URLs, MCP vars) must be consumed by runtime code and documented in `.env.example`. Resolve `.env` paths from `Path(__file__)`, not CWD.
 
 ### 4. Error Handling (`python-error-handling`)
-- **Typed Domain Exceptions**: Raise subclasses of `OntoSqlError` (`app/exceptions.py`) from service/domain layers; map them to HTTP responses centrally in `app/main.py`.
+- **Typed Domain Exceptions**: Raise subclasses of `MeaningbaseError` (`app/exceptions.py`) from service/domain layers; map them to HTTP responses centrally in `app/main.py`.
 - **No Blind Exception Swallowing (`BLE001`)**: Never write bare `except Exception: pass`. Catch specific exception types (e.g., `(SQLAlchemyError, OSError)`, `(psycopg.Error, ClickHouseError)`) and log structured warnings with context.
 - **Never Leak Internal Details**: Log full tracebacks server-side, but return sanitized error messages in HTTP responses (never expose raw DSNs, credentials, or driver internals).
 - **Batch Partial Failures**: Chunk external batch calls (e.g., 100 items per Google `batchEmbedContents` call) and tolerate transient batch failures without rolling back unrelated user edits.

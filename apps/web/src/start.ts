@@ -1,9 +1,9 @@
 import { createMiddleware, createStart } from '@tanstack/react-start'
 
 const selfHostedAccess = createMiddleware().server(async ({ request, next }) => {
-  const credential = process.env.ONTOSQL_STUDIO_API_TOKEN
-  const operator = process.env.ONTOSQL_STUDIO_USER
-  const password = process.env.ONTOSQL_STUDIO_PASSWORD
+  const credential = process.env.MEANINGBASE_STUDIO_API_TOKEN
+  const operator = process.env.MEANINGBASE_STUDIO_USER
+  const password = process.env.MEANINGBASE_STUDIO_PASSWORD
   if (!credential && !operator && !password) return next()
   if (
     !credential ||
