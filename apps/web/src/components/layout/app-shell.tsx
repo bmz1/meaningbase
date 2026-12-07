@@ -107,7 +107,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Separator orientation="vertical" className="mr-2 h-4" />
           <span className="text-sm font-medium">{title}</span>
         </header>
-        <div className="min-w-0 flex-1 md:min-h-0 md:overflow-y-auto">{children}</div>
+        <div className="relative min-w-0 flex-1 md:min-h-0 md:overflow-y-auto">{children}</div>
       </main>
     </div>
   )

@@ -18,8 +18,12 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
+  Legend,
   Line,
   LineChart,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -27,6 +31,7 @@ import {
 } from 'recharts'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
+import { MAX_SERIES, detectSeriesKey, pivotSeries, seriesDataKey } from '~/lib/chart-series'
 import { formatNumber, formatValue, humanizeColumn, toNumber } from '~/lib/format'
 import { cn } from '~/lib/utils'
 
@@ -54,9 +59,10 @@ export interface ExecuteGovernedSqlOutput {
   trust?: AnswerTrust
   title: string
   dialect: 'postgres' | 'clickhouse'
-  visualization?: 'auto' | 'bar' | 'line' | 'kpi' | 'table'
+  visualization?: 'auto' | 'bar' | 'stacked_bar' | 'line' | 'pie' | 'kpi' | 'table'
   x_key?: string | null
   y_key?: string | null
+  series_key?: string | null
   note?: string | null
   error?: string | null
   generated_sql?: string | null
@@ -226,7 +232,13 @@ export function GovernedSqlResultCard({
   // Determine best default view and chart keys
   const chartInfo = useMemo(() => {
     if (!output || output.rows.length === 0 || output.columns.length === 0) {
-      return { canChart: false, isKpi: false, xKey: '', yKeys: [] as Array<string> }
+      return {
+        canChart: false,
+        isKpi: false,
+        xKey: '',
+        yKeys: [] as Array<string>,
+        seriesKey: null as string | null,
+      }
     }
 
     const numericCols = output.columns.filter((col) => toNumber(output.rows[0]?.[col]) !== null)
@@ -240,10 +252,9 @@ export function GovernedSqlResultCard({
       (output.x_key && output.columns.includes(output.x_key) ? output.x_key : labelCols[0]) ??
       output.columns[0]
 
-    const preferredY =
-      output.y_key && output.columns.includes(output.y_key)
-        ? [output.y_key]
-        : numericCols.slice(0, 2)
+    const seriesKey = detectSeriesKey(output.rows, xKey, labelCols, output.series_key)
+    const requestedY = output.y_key && output.columns.includes(output.y_key) ? output.y_key : null
+    const preferredY = requestedY ? [requestedY] : numericCols.slice(0, seriesKey ? 1 : 2)
 
     const canChart =
       output.rows.length >= 2 &&
@@ -251,7 +262,7 @@ export function GovernedSqlResultCard({
       output.visualization !== 'table' &&
       output.visualization !== 'kpi'
 
-    return { canChart, isKpi, xKey, yKeys: preferredY }
+    return { canChart, isKpi, xKey, yKeys: preferredY, seriesKey }
   }, [output])
 
   const numericColumns = useMemo(
@@ -271,7 +282,9 @@ export function GovernedSqlResultCard({
     return 'table'
   }, [output, chartInfo.canChart, chartInfo.isKpi])
 
-  const [activeTab, setActiveTab] = useState<'visual' | 'table' | 'sql' | 'provenance'>(defaultTab)
+  // Null until the user picks a tab: the default depends on output, which arrives after mount.
+  const [chosenTab, setActiveTab] = useState<'visual' | 'table' | 'sql' | 'provenance' | null>(null)
+  const activeTab = chosenTab ?? defaultTab
 
   if (state === 'input-streaming' || state === 'input-available') {
     const pendingTitle = typeof input?.title === 'string' ? input.title : 'Running governed query'
@@ -313,7 +326,34 @@ export function GovernedSqlResultCard({
     )
   }
 
-  const normalizedChartData = output.rows.map((row) => {
+  const pivot =
+    chartInfo.seriesKey && chartInfo.yKeys[0]
+      ? pivotSeries(
+          output.rows,
+          chartInfo.xKey,
+          chartInfo.seriesKey,
+          chartInfo.yKeys[0],
+          toNumber,
+          formatValue,
+        )
+      : null
+  const stacked =
+    output.visualization === 'stacked_bar' || (output.visualization === 'auto' && pivot !== null)
+  // Plotted series: one per pivoted value, or one per measure column.
+  const plotted = pivot
+    ? pivot.series.map((label, index) => ({ dataKey: seriesDataKey(index), label }))
+    : chartInfo.yKeys.map((yk) => ({ dataKey: yk, label: humanizeColumn(yk) }))
+  const measureKey = chartInfo.yKeys[0] ?? ''
+  // A pie shows shares of one measure; with a second dimension or too many slices, use bars.
+  const showPie =
+    output.visualization === 'pie' && pivot === null && output.rows.length <= MAX_SERIES
+  const chartColor = (index: number) => `var(--chart-${(index % MAX_SERIES) + 1})`
+  const tooltipFormatter = (value: unknown, name: unknown) => [
+    formatValue(pivot ? measureKey : String(name), value),
+    pivot ? String(name) : humanizeColumn(String(name)),
+  ]
+
+  const rowChartData = output.rows.map((row) => {
     const next: Record<string, string | number> = {}
     for (const col of output.columns) {
       const val = row[col]
@@ -325,6 +365,7 @@ export function GovernedSqlResultCard({
     }
     return next
   })
+  const normalizedChartData = pivot ? pivot.data : rowChartData
 
   async function copySql() {
     const sqlText = output?.guarded_sql || output?.generated_sql || ''
@@ -433,7 +474,32 @@ export function GovernedSqlResultCard({
         {effectiveTab === 'visual' && !chartInfo.isKpi && chartInfo.canChart && (
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              {output.visualization === 'line' ? (
+              {showPie ? (
+                <PieChart>
+                  <Tooltip
+                    formatter={(value) => formatValue(measureKey, value)}
+                    contentStyle={{
+                      borderRadius: '8px',
+                      border: '1px solid var(--border)',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+                  <Pie
+                    data={normalizedChartData}
+                    dataKey={measureKey}
+                    nameKey={chartInfo.xKey}
+                    innerRadius="55%"
+                    outerRadius="85%"
+                    paddingAngle={1.5}
+                    stroke="var(--card)"
+                  >
+                    {normalizedChartData.map((_, index) => (
+                      <Cell key={index} fill={chartColor(index)} />
+                    ))}
+                  </Pie>
+                </PieChart>
+              ) : output.visualization === 'line' ? (
                 <LineChart
                   data={normalizedChartData}
                   margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
@@ -445,23 +511,23 @@ export function GovernedSqlResultCard({
                     tickFormatter={(value: number) => formatNumber(chartInfo.yKeys[0] ?? '', value)}
                   />
                   <Tooltip
-                    formatter={(value, name) => [
-                      formatValue(String(name), value),
-                      humanizeColumn(String(name)),
-                    ]}
+                    formatter={tooltipFormatter}
                     contentStyle={{
                       borderRadius: '8px',
                       border: '1px solid var(--border)',
                       fontSize: '12px',
                     }}
                   />
-                  {chartInfo.yKeys.map((yk, idx) => (
+                  {plotted.length > 1 && (
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+                  )}
+                  {plotted.map(({ dataKey, label }, idx) => (
                     <Line
-                      key={yk}
+                      key={dataKey}
                       type="monotone"
-                      dataKey={yk}
-                      name={yk}
-                      stroke={`var(--chart-${(idx % 5) + 1})`}
+                      dataKey={dataKey}
+                      name={label}
+                      stroke={chartColor(idx)}
                       strokeWidth={2}
                       dot={{ r: 3 }}
                     />
@@ -479,23 +545,24 @@ export function GovernedSqlResultCard({
                     tickFormatter={(value: number) => formatNumber(chartInfo.yKeys[0] ?? '', value)}
                   />
                   <Tooltip
-                    formatter={(value, name) => [
-                      formatValue(String(name), value),
-                      humanizeColumn(String(name)),
-                    ]}
+                    formatter={tooltipFormatter}
                     contentStyle={{
                       borderRadius: '8px',
                       border: '1px solid var(--border)',
                       fontSize: '12px',
                     }}
                   />
-                  {chartInfo.yKeys.map((yk, idx) => (
+                  {plotted.length > 1 && (
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+                  )}
+                  {plotted.map(({ dataKey, label }, idx) => (
                     <Bar
-                      key={yk}
-                      dataKey={yk}
-                      name={yk}
-                      fill={`var(--chart-${(idx % 5) + 1})`}
-                      radius={[6, 6, 0, 0]}
+                      key={dataKey}
+                      dataKey={dataKey}
+                      name={label}
+                      stackId={stacked ? 'stack' : undefined}
+                      fill={chartColor(idx)}
+                      radius={!stacked || idx === plotted.length - 1 ? [6, 6, 0, 0] : [0, 0, 0, 0]}
                     />
                   ))}
                 </BarChart>

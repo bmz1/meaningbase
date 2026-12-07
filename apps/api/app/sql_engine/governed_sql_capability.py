@@ -31,8 +31,14 @@ on in `concepts_used` (exact model names); answers are labelled by how reviewed 
 may block it; if blocked, explain why in plain words rather than retrying a workaround.
 If the result has a `database_error` (e.g. a misspelled column or a type mismatch), fix the SQL
 and call the tool once more; if it fails again, say the query could not run.
-Choose `visualization`: "bar" for category comparisons, "line" for time series, "kpi" for a single
-number, "table" for row lists. Set `x_key` / `y_key` to exact SELECT aliases."""
+Choose `visualization`: "bar" for category comparisons, "stacked_bar" for how a total splits
+into parts, "pie" for shares of one total across at most 8 categories (one label, one measure),
+"line" for time series, "kpi" for a single number, "table" only for detail rows or many-column
+results (aggregated breakdowns are charted). Set `x_key` / `y_key` to exact SELECT aliases.
+For a breakdown by two dimensions (e.g. survivors by age group and sex) return one row per pair
+and set `series_key` to the splitting column (here sex): the chart draws one coloured series per
+value, stacked for "stacked_bar", side by side for "bar", one line each for "line". Order rows by
+`x_key` in its natural order."""
 
 
 governed_sql_capability: Capability[OntologyDeps] = Capability(
@@ -78,9 +84,10 @@ async def execute_governed_sql(
     sql: str,
     dialect: Dialect,
     title: str,
-    visualization: Literal["auto", "bar", "line", "kpi", "table"] = "auto",
+    visualization: Literal["auto", "bar", "stacked_bar", "line", "pie", "kpi", "table"] = "auto",
     x_key: str | None = None,
     y_key: str | None = None,
+    series_key: str | None = None,
     concepts_used: list[str] | None = None,
     rules_used: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -167,6 +174,7 @@ async def execute_governed_sql(
         "visualization": visualization,
         "x_key": x_key,
         "y_key": y_key,
+        "series_key": series_key,
         "note": exec_note,
         "database_error": database_error,
         "generated_sql": sql,

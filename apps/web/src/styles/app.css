@@ -37,6 +37,9 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-chart-7: var(--chart-7);
+  --color-chart-8: var(--chart-8);
   --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   --radius-sm: calc(var(--radius) - 4px);
@@ -80,6 +83,9 @@
   --chart-3: oklch(0.6 0.11 185);
   --chart-4: oklch(0.63 0.17 15);
   --chart-5: oklch(0.55 0.03 270);
+  --chart-6: oklch(0.72 0.1 235);
+  --chart-7: oklch(0.7 0.14 135);
+  --chart-8: oklch(0.62 0.14 320);
   --radius: 0.625rem;
 }
 
