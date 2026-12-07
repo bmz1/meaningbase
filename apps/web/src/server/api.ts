@@ -14,6 +14,7 @@ import type {
   GuardPreviewResponse,
   HealthResponse,
   LeakAuditReport,
+  OntologyHealthReport,
   OntologyVersionDetail,
   ProfileSourceResponse,
   PublishVersionResponse,
@@ -33,6 +34,7 @@ export type {
   GuardPreviewResponse,
   HealthResponse,
   LeakAuditReport,
+  OntologyHealthReport,
   OntologyVersionDetail,
   ProfileSourceResponse,
   PublishVersionResponse,
@@ -296,6 +298,17 @@ export const getOntologyVersionFn = createServerFn({ method: 'POST' })
       Effect.gen(function* () {
         const api = yield* OntoApiService
         return yield* api.getOntologyVersion(data.versionId, data.embedToken)
+      }).pipe(Effect.catchTag('BackendUnavailableError', () => Effect.succeed(null))),
+    ),
+  )
+
+export const getVersionHealthFn = createServerFn({ method: 'POST' })
+  .validator((data: { versionId: string }) => data)
+  .handler(async ({ data }): Promise<OntologyHealthReport | null> =>
+    ServerRuntime.runPromise(
+      Effect.gen(function* () {
+        const api = yield* OntoApiService
+        return yield* api.getVersionHealth(data.versionId)
       }).pipe(Effect.catchTag('BackendUnavailableError', () => Effect.succeed(null))),
     ),
   )

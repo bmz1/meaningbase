@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { OntologyChat } from '~/components/chat/chat'
 import { VercelChat } from '~/components/chat/vercel-chat'
 import { CustomerAccess } from '~/components/sources/customer-access'
+import { ModelHealthBanner, useModelHealth } from '~/components/sources/model-health'
 import { SourceModel } from '~/components/sources/source-model'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
@@ -68,6 +69,7 @@ function SourceDashboard({
   const published = source.published_version
   const draft = source.latest_version?.status === 'draft' ? source.latest_version : null
   const hasModel = Boolean(source.latest_version)
+  const health = useModelHealth(view === 'overview' ? source.latest_version?.id : undefined)
   const currentStep = !source.table_count ? 0 : !hasModel ? 1 : draft ? 2 : 3
   const currentAction = ['Retry profiling', 'Build model', 'Test draft', 'Ask a question'][
     currentStep
@@ -180,6 +182,21 @@ function SourceDashboard({
 
       {view === 'overview' && (
         <>
+          <ModelHealthBanner
+            report={health}
+            published={source.latest_version?.status === 'published'}
+            action={
+              <Button asChild size="sm" variant="outline">
+                <Link
+                  to="/sources/$sourceId"
+                  params={{ sourceId: source.id }}
+                  search={{ view: 'model' }}
+                >
+                  Review model
+                </Link>
+              </Button>
+            }
+          />
           <section
             aria-label="Source setup"
             className="space-y-4 rounded-xl border border-border p-5"
@@ -335,6 +352,8 @@ function TestQuestions({
   const [publishing, setPublishing] = useState(false)
   const [error, setError] = useState('')
   const draft = source.latest_version?.status === 'draft' ? source.latest_version : null
+  const health = useModelHealth(draft?.id)
+  const blocked = health?.status === 'blocked'
 
   if (!draft)
     return (
@@ -416,7 +435,8 @@ function TestQuestions({
             </Button>
           )}
           <Button
-            disabled={!tested || publishing || savingExample}
+            disabled={!tested || publishing || savingExample || blocked}
+            title={blocked ? 'Fix the problems listed below before publishing.' : undefined}
             onClick={() => void publish(draft.id)}
           >
             {publishing ? 'Publishing…' : 'Publish model'}
@@ -428,6 +448,22 @@ function TestQuestions({
           {error}
         </p>
       )}
+      <ModelHealthBanner
+        report={health}
+        action={
+          blocked ? (
+            <Button asChild size="sm" variant="outline">
+              <Link
+                to="/sources/$sourceId"
+                params={{ sourceId: source.id }}
+                search={{ view: 'model' }}
+              >
+                Fix in model
+              </Link>
+            </Button>
+          ) : undefined
+        }
+      />
       <SourceAsk source={source} version={draft} onAnswered={setTested} />
     </section>
   )

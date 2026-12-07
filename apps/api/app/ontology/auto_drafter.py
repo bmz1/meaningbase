@@ -12,6 +12,7 @@ from pydantic_ai.exceptions import ModelAuthenticationError, ModelHTTPError
 from app.connectors.base import SchemaProfileResult, propose_tenant_policy
 from app.exceptions import ExternalServiceError
 from app.llm.providers import LlmClient
+from app.ontology.draft_repair import link_concept_tables
 from app.sql_engine.guard import TenantPolicySpec
 from app.types import AggregationType, Audience, Cardinality
 
@@ -85,6 +86,9 @@ from a relational or ClickHouse database schema (following the NVIDIA Auto-Ontol
 
 Rules:
 1. Convert physical tables into clear business Concepts (e.g., `tbl_booking` -> `Booking`).
+   Every concept's `primary_table` MUST be exactly one profiled table as `schema.table`
+   (e.g., `public.tbl_booking`); never leave it empty or use a display name. Subtypes use
+   their parent's table.
 2. When a low-cardinality column has meaningful domain enum values in `sample_values`
    (e.g., `cabin_class` = ['FIRST', 'BUSINESS', 'ECONOMY'] or `person_type` = ['passenger', 'employee']),
    draft explicit Subtype Concepts with `parent_concept_name` and `subtype_filter_sql`.
@@ -302,10 +306,25 @@ async def draft_ontology_from_profile(
             message = f"The provider denied access to {client.model_slug}. Check model access or choose another generation model in Settings."
         raise ExternalServiceError(message) from exc
 
+    concepts, unresolved = link_concept_tables(draft.concepts, profile)
+    if concepts and len(unresolved) == len(concepts):
+        logger.warning(
+            "Draft model %s linked no concept to a profiled table; using the heuristic draft",
+            client.model_slug,
+        )
+        return draft_ontology_heuristic(profile)
+    if unresolved:
+        logger.warning(
+            "Draft model %s left %d concept(s) without a table: %s",
+            client.model_slug,
+            len(unresolved),
+            ", ".join(unresolved),
+        )
+
     return AutoDraftResult(
         draft_mode="llm",
         model_used=client.model_slug,
-        concepts=draft.concepts,
+        concepts=concepts,
         terms=draft.terms,
         sql_attributes=draft.sql_attributes,
         business_rules=draft.business_rules,

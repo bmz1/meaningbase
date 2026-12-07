@@ -34,6 +34,7 @@ from app.db.models import (
 from app.db.session import DbSession, set_workspace_rls_context
 from app.exceptions import ExternalServiceError, ValidationDomainError
 from app.llm.workspace_models import get_workspace_model
+from app.ontology.health import OntologyHealthReport, check_version_health
 from app.ontology.service import (
     build_clickhouse_connector,
     build_connector,
@@ -196,7 +197,9 @@ def _source_credentials(req: CreateSourceRequest) -> str | dict[str, Any]:
 
 
 @sources_router.post("/v1/sources/test-connection")
-async def test_source_connection(req: CreateSourceRequest, principal: InternalPrincipal) -> list[str]:
+async def test_source_connection(
+    req: CreateSourceRequest, principal: InternalPrincipal
+) -> list[str]:
     secret = _source_credentials(req)
     connector = (
         PostgresConnector(dsn=secret)
@@ -410,7 +413,9 @@ async def get_ontology_version(
 
     is_b2b2b = principal.execution_mode == "b2b2b"
 
-    concepts = list((await db.scalars(select(Concept).where(Concept.version_id == version.id))).all())
+    concepts = list(
+        (await db.scalars(select(Concept).where(Concept.version_id == version.id))).all()
+    )
     terms = list((await db.scalars(select(Term).where(Term.version_id == version.id))).all())
     attrs = list(
         (await db.scalars(select(SqlAttribute).where(SqlAttribute.version_id == version.id))).all()
@@ -494,6 +499,20 @@ async def get_ontology_version(
     }
 
 
+@sources_router.get("/v1/ontology/versions/{version_id}/health")
+async def get_version_health(
+    version_id: UUID,
+    principal: InternalPrincipal,
+    db: DbSession,
+) -> OntologyHealthReport:
+    await set_workspace_rls_context(db, principal.workspace_id)
+
+    version = await db.get(OntologyVersion, version_id)
+    if not version or version.workspace_id != principal.workspace_id:
+        raise HTTPException(status_code=404, detail="Ontology version not found.")
+    return await check_version_health(db, version)
+
+
 @sources_router.post("/v1/ontology/versions/{version_id}/publish")
 async def certify_and_publish(
     version_id: UUID,
@@ -510,8 +529,17 @@ async def certify_and_publish(
 
     updated = version
     if version.status == "draft":
+        health = await check_version_health(db, version)
+        if health.error_count:
+            noun = "problem" if health.error_count == 1 else "problems"
+            raise HTTPException(
+                status_code=409,
+                detail=f"Fix {health.error_count} {noun} in the model before publishing.",
+            )
         updated = await publish_ontology_version(
-            db, version, published_by=principal.workos_user_id or "internal_steward",
+            db,
+            version,
+            published_by=principal.workos_user_id or "internal_steward",
         )
     return {
         "id": str(updated.id),

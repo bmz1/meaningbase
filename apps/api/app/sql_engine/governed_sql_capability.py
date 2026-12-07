@@ -17,6 +17,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
 from app.config import get_settings
+from app.sql_engine.answer_trust import assess_answer_trust
 from app.sql_engine.guard import Dialect, SqlGuardError, guard_and_rewrite_sql
 from app.sql_engine.ontology_capability import OntologyDeps
 
@@ -25,7 +26,8 @@ __all__ = ["execute_governed_sql", "governed_sql_capability"]
 logger = logging.getLogger(__name__)
 
 GOVERNED_SQL_INSTRUCTIONS = """Run queries only with `execute_governed_sql`: one read-only SELECT
-grounded in what the ontology tools returned. A guard rewrites it for the caller's tenant scope and
+grounded in what the ontology tools returned. List every concept, metric and term the query relies
+on in `concepts_used` (exact model names); answers are labelled by how reviewed those are. A guard rewrites it for the caller's tenant scope and
 may block it; if blocked, explain why in plain words rather than retrying a workaround.
 Choose `visualization`: "bar" for category comparisons, "line" for time series, "kpi" for a single
 number, "table" for row lists. Set `x_key` / `y_key` to exact SELECT aliases."""
@@ -120,8 +122,15 @@ async def execute_governed_sql(
                 "You can rephrase the question or try again."
             )
 
+    trust = assess_answer_trust(
+        sql=sql,
+        dialect=run_dialect,
+        concepts_used=concepts_used or [],
+        context=deps.target.context,
+    )
     return {
         "status": status_val,
+        "trust": trust.model_dump(),
         "title": title,
         "dialect": run_dialect,
         "visualization": visualization,

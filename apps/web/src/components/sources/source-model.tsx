@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { OntologyGraph } from '~/components/dashboard/ontology-graph'
+import { ModelHealthBanner, useModelHealth } from '~/components/sources/model-health'
 import { SourceAnnotations } from '~/components/sources/source-annotations'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
@@ -35,6 +36,7 @@ export function SourceModel({
   const [yaml, setYaml] = useState('')
   const [revision, setRevision] = useState(0)
   const versionId = version?.id
+  const health = useModelHealth(versionId, revision)
 
   useEffect(() => {
     if (!versionId) return
@@ -146,6 +148,7 @@ export function SourceModel({
           )}
         </div>
       )}
+      <ModelHealthBanner report={health} published={version?.status === 'published'} />
       {busy && (
         <p role="status" className="text-sm text-muted-foreground">
           Building the draft. This can take a few minutes.

@@ -1,5 +1,5 @@
 import { useChat } from '@ai-sdk/react'
-import { DefaultChatTransport, type UIMessage, getToolName, isTextUIPart, isToolUIPart } from 'ai'
+import { DefaultChatTransport, type UIMessage, isTextUIPart } from 'ai'
 import {
   AlertCircle,
   BarChart3,
@@ -11,14 +11,10 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  type ExecuteGovernedSqlOutput,
-  type GoldenExampleItem,
-  GoldenExamplesCard,
-  GovernedSqlResultCard,
-  InspectOntologyCard,
-  type InspectOntologyOutput,
-} from '~/components/chat/generative-ui'
-import { OntologyToolStep, isOntologyExplorationTool } from '~/components/chat/ontology-tool-step'
+  AssistantMessage,
+  type FeedbackRating,
+  answerSqlOf,
+} from '~/components/chat/assistant-message'
 import { PromptForm } from '~/components/chat/prompt-form'
 import { Badge } from '~/components/ui/badge'
 
@@ -47,9 +43,9 @@ const STARTER_PROMPTS: Array<SuggestedPrompt> = [
   },
   {
     title: 'Platform Gross Margin & MRR',
-    subtitle: 'Allowed in Internal mode · Blocked in B2B2B',
+    subtitle: 'Visible to your team, hidden from customers',
     prompt: 'Show platform gross margin and MRR by airline',
-    badge: 'Audience Boundary Test',
+    badge: 'Access rules',
     icon: ShieldCheck,
   },
   {
@@ -91,6 +87,14 @@ function startersFor(
     icon: Sparkles,
   }))
   return [...examples, ...MODEL_EXPLORATION_PROMPTS]
+}
+
+function textOf(message: UIMessage): string {
+  return message.parts
+    .filter(isTextUIPart)
+    .map((part) => part.text)
+    .join('\n')
+    .trim()
 }
 
 export function VercelChat({
@@ -148,6 +152,36 @@ export function VercelChat({
     }
   }, [messages, isStreaming])
 
+  async function sendFeedback(
+    message: UIMessage,
+    rating: FeedbackRating,
+    index: number,
+  ): Promise<boolean> {
+    const question = messages
+      .slice(0, index)
+      .reverse()
+      .find((m) => m.role === 'user')
+    try {
+      const res = await fetch('/api/chat-feedback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(embedToken ? { 'X-Embed-Token': embedToken } : {}),
+        },
+        body: JSON.stringify({
+          message_id: message.id,
+          rating,
+          question: (question ? textOf(question) : '').slice(0, 4000) || '(no question)',
+          sql: answerSqlOf(message),
+          version_id: versionId ?? null,
+        }),
+      })
+      return res.ok
+    } catch {
+      return false
+    }
+  }
+
   function handleSubmit(overrideText?: string) {
     const text = (overrideText ?? input).trim()
     if (!text || isStreaming) return
@@ -168,20 +202,18 @@ export function VercelChat({
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={mode === 'b2b2b' ? 'warning' : 'info'}>
-                  {mode === 'b2b2b' ? `B2B2B Tenant: ${activeTenant}` : 'Internal Steward Mode'}
-                </Badge>
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  PydanticAI + Vercel AI SDK v7
+                  {mode === 'b2b2b'
+                    ? `Viewing as customer: ${activeTenant}`
+                    : 'Full workspace access'}
                 </Badge>
               </div>
               <h2 className="mt-3 text-xl font-semibold tracking-tight">
-                Chat With Your Governed Data
+                Ask a question about your data
               </h2>
               <p className="mt-1.5 max-w-xl text-sm text-muted-foreground">
-                Have a conversation about your data. OntoSQL searches the business model, asks when
-                a question is ambiguous, checks every query with fail-closed{' '}
-                <code className="font-mono">sqlglot</code> CTE-Shadowing, and answers with charts,
-                tables, and provenance. Follow-up questions build on earlier answers.
+                Answers use your reviewed business definitions and respect who can see what. If a
+                question is ambiguous, you'll be asked to clarify. Follow-ups build on earlier
+                answers.
               </p>
 
               {/* Starter Prompt Cards */}
@@ -211,7 +243,7 @@ export function VercelChat({
               </div>
             </div>
           ) : (
-            messages.map((message) => (
+            messages.map((message, index) => (
               <div
                 key={message.id}
                 className={message.role === 'user' ? 'flex justify-end' : 'flex items-start gap-3'}
@@ -222,89 +254,19 @@ export function VercelChat({
                   </div>
                 )}
 
-                <div
-                  className={
-                    message.role === 'user'
-                      ? 'max-w-[80%] rounded-2xl bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-xs'
-                      : 'min-w-0 flex-1 space-y-3'
-                  }
-                >
-                  {message.parts.map((part, idx) => {
-                    if (isTextUIPart(part)) {
-                      if (!part.text.trim()) return null
-                      return (
-                        <div
-                          key={idx}
-                          className={
-                            message.role === 'user'
-                              ? 'whitespace-pre-wrap text-sm leading-relaxed'
-                              : 'whitespace-pre-wrap text-sm leading-relaxed text-foreground'
-                          }
-                        >
-                          {part.text}
-                        </div>
-                      )
-                    }
-
-                    if (isToolUIPart(part)) {
-                      const toolName = getToolName(part)
-                      const partRecord = part as unknown as {
-                        state: string
-                        input?: Record<string, unknown>
-                        output?: unknown
-                        errorText?: string
-                      }
-
-                      if (isOntologyExplorationTool(toolName)) {
-                        return (
-                          <OntologyToolStep
-                            key={idx}
-                            tool={toolName}
-                            state={partRecord.state}
-                            input={partRecord.input}
-                            output={partRecord.output}
-                            errorText={partRecord.errorText}
-                          />
-                        )
-                      }
-
-                      if (toolName === 'inspect_ontology') {
-                        return (
-                          <InspectOntologyCard
-                            key={idx}
-                            state={partRecord.state}
-                            output={partRecord.output as InspectOntologyOutput | undefined}
-                            errorText={partRecord.errorText}
-                          />
-                        )
-                      }
-
-                      if (toolName === 'execute_governed_sql') {
-                        return (
-                          <GovernedSqlResultCard
-                            key={idx}
-                            state={partRecord.state}
-                            input={partRecord.input}
-                            output={partRecord.output as ExecuteGovernedSqlOutput | undefined}
-                            errorText={partRecord.errorText}
-                          />
-                        )
-                      }
-
-                      if (toolName === 'list_golden_examples') {
-                        return (
-                          <GoldenExamplesCard
-                            key={idx}
-                            state={partRecord.state}
-                            output={partRecord.output as Array<GoldenExampleItem> | undefined}
-                          />
-                        )
-                      }
-                    }
-
-                    return null
-                  })}
-                </div>
+                {message.role === 'assistant' ? (
+                  <AssistantMessage
+                    message={message}
+                    streaming={isStreaming && index === messages.length - 1}
+                    showFollowUps={index === messages.length - 1}
+                    onAsk={(question) => handleSubmit(question)}
+                    onFeedback={(answer, rating) => sendFeedback(answer, rating, index)}
+                  />
+                ) : (
+                  <div className="max-w-[80%] whitespace-pre-wrap rounded-2xl bg-primary px-4 py-2.5 text-sm leading-relaxed text-primary-foreground shadow-xs">
+                    {textOf(message)}
+                  </div>
+                )}
               </div>
             ))
           )}

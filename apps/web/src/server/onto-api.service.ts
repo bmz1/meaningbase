@@ -24,6 +24,8 @@ import {
   HealthResponseSchema,
   type LeakAuditReport,
   LeakAuditReportSchema,
+  type OntologyHealthReport,
+  OntologyHealthReportSchema,
   type OntologyVersionDetail,
   OntologyVersionDetailSchema,
   type ProfileSourceResponse,
@@ -151,6 +153,9 @@ export interface OntoApiShape {
     versionId: string,
   ) => Effect.Effect<PublishVersionResponse, SqlGuardRejectedError | BackendUnavailableError>
   readonly exportOssieYaml: (versionId: string) => Effect.Effect<string, BackendUnavailableError>
+  readonly getVersionHealth: (
+    versionId: string,
+  ) => Effect.Effect<OntologyHealthReport, BackendUnavailableError>
   readonly askQuestion: (
     input: AskQuestionInput,
   ) => Effect.Effect<AskResponse, SqlGuardRejectedError | BackendUnavailableError>
@@ -421,12 +426,15 @@ const makeOntoApiService = Effect.gen(function* () {
         Effect.mapError((cause) => new BackendUnavailableError({ endpoint, cause })),
       )
       if (res.status >= 400) {
-        return yield* Effect.fail(
-          new SqlGuardRejectedError({
-            detail: `Publish failed (HTTP ${res.status})`,
-            status: res.status,
-          }),
-        )
+        const rawErr = yield* res.json.pipe(Effect.orElseSucceed(() => ({})))
+        const detail =
+          rawErr !== null &&
+          typeof rawErr === 'object' &&
+          'detail' in rawErr &&
+          typeof (rawErr as { detail?: unknown }).detail === 'string'
+            ? (rawErr as { detail: string }).detail
+            : `Publish failed (HTTP ${res.status})`
+        return yield* Effect.fail(new SqlGuardRejectedError({ detail, status: res.status }))
       }
       return yield* HttpClientResponse.schemaBodyJson(PublishVersionResponseSchema)(res).pipe(
         Effect.mapError((cause) => new BackendUnavailableError({ endpoint, cause })),
@@ -515,6 +523,16 @@ const makeOntoApiService = Effect.gen(function* () {
       Effect.timeout(Duration.seconds(8)),
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(OntologyVersionDetailSchema)),
+      Effect.mapError((cause) => new BackendUnavailableError({ endpoint, cause })),
+    )
+  }
+
+  const getVersionHealth = (versionId: string) => {
+    const endpoint = `/v1/ontology/versions/${versionId}/health`
+    return client.get(endpoint).pipe(
+      Effect.timeout(Duration.seconds(8)),
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(OntologyHealthReportSchema)),
       Effect.mapError((cause) => new BackendUnavailableError({ endpoint, cause })),
     )
   }
@@ -696,6 +714,7 @@ const makeOntoApiService = Effect.gen(function* () {
     autoDraftSource,
     getOntologyVersion,
     publishVersion,
+    getVersionHealth,
     exportOssieYaml,
     askQuestion,
     runLeakAudit,
