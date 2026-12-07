@@ -15,7 +15,13 @@ __all__ = [
     "get_workspace_models",
 ]
 
-GENERATION_PROVIDERS: tuple[LlmProviderName, ...] = ("google", "openai", "anthropic", "openrouter")
+GENERATION_PROVIDERS: tuple[LlmProviderName, ...] = (
+    "google",
+    "openai",
+    "anthropic",
+    "openrouter",
+    "openai_compatible",
+)
 
 
 @dataclass(frozen=True, slots=True)

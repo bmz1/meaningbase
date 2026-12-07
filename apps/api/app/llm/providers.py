@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from typing import Literal
 
 from google.genai.types import HttpRetryOptions
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
@@ -34,6 +35,7 @@ __all__ = [
     "LlmProvider",
     "LlmProviderName",
     "ModelRole",
+    "OpenAICompatibleLlmProvider",
     "OpenAILlmProvider",
     "OpenRouterLlmProvider",
     "build_llm_provider",
@@ -42,7 +44,10 @@ __all__ = [
 ]
 
 ModelRole = Literal["sql_gen", "draft_ontology", "fast"]
-LlmProviderName = Literal["google", "openrouter", "anthropic", "openai"]
+LlmProviderName = Literal["google", "openrouter", "anthropic", "openai", "openai_compatible"]
+
+# Servers such as a local LiteLLM proxy or Ollama often need no key; the OpenAI SDK still wants one.
+_NO_API_KEY = "not-needed"
 
 
 class LlmProvider(ABC):
@@ -170,6 +175,38 @@ class OpenAILlmProvider(LlmProvider):
         return OpenAIChatModel(model_name, provider=OpenAIProvider(api_key=self._api_key)), None
 
 
+class OpenAICompatibleLlmProvider(LlmProvider):
+    """Any server speaking the OpenAI chat API (LiteLLM proxy, vLLM, Ollama, LM Studio).
+
+    The base URL comes only from server configuration, never from a request.
+    """
+
+    provider_name: LlmProviderName = "openai_compatible"
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str = "",
+        *,
+        openai_client: AsyncOpenAI | None = None,
+    ) -> None:
+        self._base_url = base_url
+        self._api_key = api_key
+        self._openai_client = openai_client
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._base_url)
+
+    def build_model(self, model_name: str) -> tuple[Model, ModelSettings | None]:
+        provider = (
+            OpenAIProvider(openai_client=self._openai_client)
+            if self._openai_client is not None
+            else OpenAIProvider(base_url=self._base_url, api_key=self._api_key or _NO_API_KEY)
+        )
+        return OpenAIChatModel(model_name, provider=provider), None
+
+
 def parse_model_slug(slug: str) -> tuple[LlmProviderName, str]:
     """Parse `<provider>:<model>` into normalized provider name and bare model ID."""
     if ":" not in slug:
@@ -184,6 +221,8 @@ def parse_model_slug(slug: str) -> tuple[LlmProviderName, str]:
         return "anthropic", model_name
     if low == "openai":
         return "openai", model_name
+    if low in ("openai-compatible", "openai_compatible", "litellm"):
+        return "openai_compatible", model_name
     raise ValueError(f"Unsupported LLM provider prefix in slug '{slug}'.")
 
 
@@ -204,6 +243,11 @@ def build_llm_provider(
     if provider_name == "anthropic":
         return AnthropicLlmProvider(
             api_key=api_key_override or settings.anthropic_api_key.get_secret_value()
+        )
+    if provider_name == "openai_compatible":
+        return OpenAICompatibleLlmProvider(
+            base_url=settings.openai_compatible_base_url,
+            api_key=api_key_override or settings.openai_compatible_api_key.get_secret_value(),
         )
     return OpenAILlmProvider(
         api_key=api_key_override or settings.openai_api_key.get_secret_value()

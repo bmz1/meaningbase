@@ -15,12 +15,13 @@ __all__ = [
     "EmbeddingProvider",
     "EmbeddingProviderName",
     "GeminiEmbeddingProvider",
+    "OpenAICompatibleEmbeddingProvider",
     "OpenAIEmbeddingProvider",
     "OpenRouterEmbeddingProvider",
     "build_embedding_provider",
 ]
 
-EmbeddingProviderName = Literal["gemini", "openrouter", "openai"]
+EmbeddingProviderName = Literal["gemini", "openrouter", "openai", "openai_compatible"]
 
 
 class EmbeddingProvider(ABC):
@@ -158,6 +159,48 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
         return [item["embedding"][:dimensions] for item in data["data"]]
 
 
+class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
+    """`/embeddings` on any OpenAI-compatible server (LiteLLM proxy, vLLM, Ollama, LM Studio)."""
+
+    provider_name: EmbeddingProviderName = "openai_compatible"
+
+    def __init__(
+        self, base_url: str, api_key: str = "", *, http_client: httpx.AsyncClient | None = None
+    ) -> None:
+        self._base_url = base_url
+        self._api_key = api_key
+        self._http_client = http_client
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._base_url)
+
+    async def embed_texts(
+        self,
+        texts: list[str],
+        *,
+        model: str,
+        dimensions: int,
+    ) -> list[list[float]]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        data = await post_json_with_retry(
+            f"{self._base_url}/embeddings",
+            json_body={"model": model, "input": texts, "dimensions": dimensions},
+            headers=headers,
+            timeout_seconds=20.0,
+            http_client=self._http_client,
+        )
+        vectors = [item["embedding"] for item in data["data"]]
+        if any(len(vector) < dimensions for vector in vectors):
+            raise ValueError(
+                f"Embedding model {model} returned fewer than {dimensions} dimensions; "
+                "choose a model that supports EMBEDDING_DIMENSIONS."
+            )
+        return [vector[:dimensions] for vector in vectors]
+
+
 def build_embedding_provider(
     provider_name: EmbeddingProviderName,
     *,
@@ -173,6 +216,12 @@ def build_embedding_provider(
     if provider_name == "openrouter":
         return OpenRouterEmbeddingProvider(
             api_key=api_key_override or settings.openrouter_api_key.get_secret_value(),
+            http_client=http_client,
+        )
+    if provider_name == "openai_compatible":
+        return OpenAICompatibleEmbeddingProvider(
+            base_url=settings.openai_compatible_base_url,
+            api_key=api_key_override or settings.openai_compatible_api_key.get_secret_value(),
             http_client=http_client,
         )
     return OpenAIEmbeddingProvider(

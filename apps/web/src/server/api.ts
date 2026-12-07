@@ -505,7 +505,7 @@ export const verifyCustomerTokenFn = createServerFn({ method: 'POST' })
       : null
   })
 
-type Provider = 'google' | 'openai' | 'anthropic' | 'openrouter'
+type Provider = 'google' | 'openai' | 'anthropic' | 'openrouter' | 'openai_compatible'
 export type OpenRouterModelKind = 'generation' | 'decision' | 'reranker'
 export interface ProviderSettings {
   generation_model: string | null
