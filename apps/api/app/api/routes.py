@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.api.ask_routes import _resolve_version_context
+from app.api.ask_targets import resolve_version_target
 from app.auth.security import (
     CurrentPrincipal,
     EmbedTokenRequest,
@@ -94,8 +94,11 @@ async def preview_sql_guard(
     if req.version_id is not None:
         if principal.execution_mode != "b2b2b":
             raise HTTPException(status_code=403, detail="A customer embed token is required.")
-        context, policy, _, dialect = await _resolve_version_context(db, principal, req.version_id)
-        catalog = context.source_catalog
+        target, dialect, _ = await resolve_version_target(
+            db, principal, req.version_id, question=None, embedding_client=None
+        )
+        policy = target.policy_for(dialect)
+        catalog = target.context.source_catalog
     else:
         policy = req.policy or get_demo_airline_policy(dialect)
 

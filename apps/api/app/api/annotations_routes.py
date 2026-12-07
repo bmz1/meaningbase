@@ -21,6 +21,7 @@ from app.db.models import (
     TenantIsolationPolicy,
 )
 from app.db.session import DbSession, set_workspace_rls_context
+from app.ontology.indexer import embed_golden_question
 from app.ontology.service import ensure_workspace
 from app.types import Audience, Dialect, ExecutionMode, TableIsolationMode
 
@@ -216,6 +217,8 @@ async def create_golden_query(
     db: DbSession,
 ) -> dict[str, Any]:
     """Save a verified Golden SQL Q&A example linked to the data source's latest ontology version."""
+    # Embed before taking the version row lock so a slow provider never holds it.
+    question_embedding = await embed_golden_question(req.question)
     await set_workspace_rls_context(db, principal.workspace_id)
     await ensure_workspace(db, principal.workspace_id)
 
@@ -262,6 +265,7 @@ async def create_golden_query(
         question=req.question,
         certified_sql=req.certified_sql,
         dialect=req.dialect,
+        embedding=question_embedding,
     )
     db.add(gq)
     await db.commit()

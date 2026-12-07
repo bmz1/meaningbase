@@ -32,8 +32,10 @@ from app.ontology.auto_drafter import (
     LlmOntologyDraft,
     draft_ontology_from_profile,
 )
-from app.sql_engine.ask_pipeline import SynthesizedSql, run_governed_ask
+from app.sql_engine.ask_pipeline import run_governed_ask
 from app.sql_engine.cache import TwoTierSemanticCache
+from app.sql_engine.demo_target import build_demo_ask_target
+from app.sql_engine.synthesis import LlmSqlSynthesizer, SynthesizedSql
 
 
 class _FakeLlmProvider(LlmProvider):
@@ -127,8 +129,9 @@ async def test_dependency_injection_across_llm_and_embedding_clients() -> None:
     ask_res = await run_governed_ask(
         question="Show first class bookings",
         principal=principal,
+        target=build_demo_ask_target("b2b2b"),
+        synthesizer=LlmSqlSynthesizer(fake_llm),
         execute_query=False,
-        llm_client=fake_llm,
         cache_client=TwoTierSemanticCache(),
     )
     assert ask_res.status == "sql_preview_only"

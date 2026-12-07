@@ -1,17 +1,28 @@
-"""Hybrid Ontology Retriever (tsvector + pgvector RRF + 1-2 hop graph expansion)."""
+"""Ontology retriever: audience-filtered version subgraph, pruned by hybrid search per question."""
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
+from collections.abc import Sequence
+from typing import Literal
 from uuid import UUID
 
+import httpx
+import sqlglot
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
+from app.config import get_settings
 from app.db.models import (
     BusinessRule,
     Concept,
+    GoldenQuery,
+    OntologyVersion,
     PhysicalColumn,
     PhysicalTable,
     Relationship,
@@ -19,7 +30,9 @@ from app.db.models import (
     Term,
 )
 from app.llm.decisions import OntologyCandidate
-from app.ontology.demo_airline import get_demo_candidates_and_details
+from app.llm.embeddings import EmbeddingClient
+from app.sql_engine.hybrid_search import rank_golden_queries, rank_ontology_items
+from app.sql_engine.subgraph import select_subgraph_ids
 from app.types import (
     Audience,
     BusinessRuleDetail,
@@ -32,10 +45,24 @@ from app.types import (
 )
 
 __all__ = [
+    "GoldenExample",
     "RetrievedOntologyContext",
-    "build_demo_retrieval_context",
+    "embed_question",
+    "golden_examples_for_audience",
     "retrieve_ontology_context_from_db",
 ]
+
+logger = logging.getLogger(__name__)
+
+
+class GoldenExample(BaseModel):
+    """A verified question and its certified SQL, used as a few-shot example."""
+
+    id: str
+    question: str
+    certified_sql: str
+    dialect: Dialect
+    execution_mode: ExecutionMode = "internal"
 
 
 class RetrievedOntologyContext(BaseModel):
@@ -46,23 +73,130 @@ class RetrievedOntologyContext(BaseModel):
     rules_detail: list[BusinessRuleDetail] = Field(default_factory=list)
     metrics_detail: list[MetricDetail] = Field(default_factory=list)
     relationships_detail: list[RelationshipDetail] = Field(default_factory=list)
+    golden_examples: list[GoldenExample] = Field(default_factory=list)
+    retrieval_mode: Literal["full", "pruned"] = "full"
 
 
-def build_demo_retrieval_context(
+def _as_dialect(value: str) -> Dialect:
+    return "clickhouse" if value == "clickhouse" else "postgres"
+
+
+async def embed_question(
+    question: str, version: OntologyVersion, embedding_client: EmbeddingClient | None
+) -> list[float] | None:
+    """Embed `question` in the version's vector space, or `None` (lexical search only)."""
+    if embedding_client is None or not embedding_client.is_configured:
+        return None
+    if (
+        version.embedding_model != embedding_client.model
+        or version.embedding_dim != embedding_client.dimensions
+    ):
+        logger.info(
+            "Skipping vector search for version %s: indexed with %s/%s, client uses %s/%s",
+            version.id,
+            version.embedding_model,
+            version.embedding_dim,
+            embedding_client.model,
+            embedding_client.dimensions,
+        )
+        return None
+    try:
+        vectors = await embedding_client.embed_texts([question])
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError) as exc:
+        logger.warning(
+            "Question embedding failed for version %s; using lexical search only (%s)",
+            version.id,
+            type(exc).__name__,
+        )
+        return None
+    return vectors[0] if vectors else None
+
+
+def _referenced_tables(sql: str, dialect: Dialect) -> list[exp.Table] | None:
+    try:
+        ast = sqlglot.parse_one(sql, read=dialect)
+    except SqlglotError:
+        return None
+    cte_names = {cte.alias_or_name.lower() for cte in ast.find_all(exp.CTE)}
+    return [t for t in ast.find_all(exp.Table) if t.name.lower() not in cte_names]
+
+
+def golden_examples_for_audience(
+    rows: Sequence[GoldenQuery],
+    *,
     execution_mode: ExecutionMode,
-    source_id: UUID | None = None,
-) -> RetrievedOntologyContext:
-    """In-memory whiteboard airline ontology context derived from canonical demo_airline fixtures."""
-    candidates, concepts, rules, metrics, relationships = get_demo_candidates_and_details(
-        execution_mode
-    )
-    return RetrievedOntologyContext(
-        candidates=candidates,
-        concepts_detail=concepts,
-        rules_detail=rules,
-        metrics_detail=metrics,
-        relationships_detail=relationships,
-    )
+    source_catalog: dict[str, tuple[str, str]] | None,
+) -> list[GoldenExample]:
+    """Keep only examples the caller may see.
+
+    Customer (b2b2b) callers get examples certified for b2b2b whose every table is in the
+    customer-exposed catalog; anything unparsable or unresolvable is dropped (fail-closed).
+    """
+    examples: list[GoldenExample] = []
+    for row in rows:
+        dialect = _as_dialect(row.dialect)
+        if execution_mode == "b2b2b":
+            if row.execution_mode != "b2b2b" or source_catalog is None:
+                continue
+            tables = _referenced_tables(row.certified_sql, dialect)
+            if tables is None or not all(
+                t.name.lower() in source_catalog
+                and (not t.db or source_catalog[t.name.lower()][0].lower() == t.db.lower())
+                for t in tables
+            ):
+                continue
+        examples.append(
+            GoldenExample(
+                id=str(row.id),
+                question=row.question,
+                certified_sql=row.certified_sql,
+                dialect=dialect,
+                execution_mode="b2b2b" if row.execution_mode == "b2b2b" else "internal",
+            )
+        )
+    return examples
+
+
+async def _search_version(
+    db: AsyncSession,
+    version_id: UUID,
+    question: str,
+    *,
+    execution_mode: ExecutionMode,
+    embedding_client: EmbeddingClient | None,
+) -> tuple[list[str], list[GoldenQuery]]:
+    """Hybrid-rank ontology items and golden queries; on store errors return nothing (unpruned)."""
+    settings = get_settings()
+    version = await db.get(OntologyVersion, version_id)
+    if version is None:
+        return [], []
+    query_embedding = await embed_question(question, version, embedding_client)
+    modes = ["b2b2b"] if execution_mode == "b2b2b" else ["internal", "b2b2b"]
+    try:
+        async with db.begin_nested():
+            ranked = await rank_ontology_items(
+                db,
+                version_id,
+                question,
+                query_embedding=query_embedding,
+                limit=settings.retrieval_top_k,
+            )
+            golden = await rank_golden_queries(
+                db,
+                version_id,
+                question,
+                execution_modes=modes,
+                query_embedding=query_embedding,
+                limit=settings.golden_examples_k,
+            )
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "Hybrid ontology search failed for version %s; sending the full model (%s)",
+            version_id,
+            type(exc).__name__,
+        )
+        return [], []
+    return ranked, golden
 
 
 async def retrieve_ontology_context_from_db(
@@ -71,8 +205,15 @@ async def retrieve_ontology_context_from_db(
     *,
     execution_mode: ExecutionMode,
     source_id: UUID | None = None,
+    question: str | None = None,
+    embedding_client: EmbeddingClient | None = None,
 ) -> RetrievedOntologyContext:
-    """Load audience-filtered ontology subgraph for a persisted OntologyVersion."""
+    """Load the audience-filtered ontology subgraph for a persisted `OntologyVersion`.
+
+    With a `question`, hybrid search seeds a subgraph that is expanded along joins and used
+    instead of the whole model once the model exceeds `retrieval_prune_min_items`, and the
+    most similar verified examples are attached for few-shot generation.
+    """
     is_b2b2b = execution_mode == "b2b2b"
 
     concepts_rows = list(
@@ -97,6 +238,36 @@ async def retrieve_ontology_context_from_db(
         attrs_rows = [a for a in attrs_rows if a.audience == "b2b2b_exposed"]
         rels_rows = [r for r in rels_rows if r.audience == "b2b2b_exposed"]
         terms_rows = [t for t in terms_rows if t.audience == "b2b2b_exposed"]
+
+    settings = get_settings()
+    golden_rows: list[GoldenQuery] = []
+    pruned = False
+    if question:
+        ranked_ids, golden_rows = await _search_version(
+            db,
+            version_id,
+            question,
+            execution_mode=execution_mode,
+            embedding_client=embedding_client,
+        )
+        total_items = len(concepts_rows) + len(terms_rows) + len(attrs_rows) + len(rules_rows)
+        if ranked_ids and total_items > settings.retrieval_prune_min_items:
+            keep = select_subgraph_ids(
+                ranked_ids,
+                concepts=concepts_rows,
+                terms=terms_rows,
+                attributes=attrs_rows,
+                rules=rules_rows,
+                relationships=rels_rows,
+                top_k=settings.retrieval_top_k,
+            )
+            if keep:
+                pruned = True
+                concepts_rows = [c for c in concepts_rows if c.id in keep]
+                terms_rows = [t for t in terms_rows if t.id in keep]
+                attrs_rows = [a for a in attrs_rows if a.id in keep]
+                rules_rows = [r for r in rules_rows if r.id in keep]
+                rels_rows = [r for r in rels_rows if r.id in keep]
 
     table_ids = {c.primary_table_id for c in concepts_rows if c.primary_table_id}
     table_names: dict[UUID, str] = {}
@@ -125,7 +296,8 @@ async def retrieve_ontology_context_from_db(
                 })
         table_names = {
             table.id: f"{table.schema_name}.{table.table_name}"
-            for table in tables if table.id in table_ids or (source_id is not None and not is_b2b2b)
+            for table in tables
+            if table.id in table_ids or (source_id is not None and not is_b2b2b and not pruned)
         }
         if table_names:
             columns = (
@@ -134,7 +306,9 @@ async def retrieve_ontology_context_from_db(
                 )
             ).all()
             for column in columns:
-                name = table_names[column.table_id]
+                name = table_names.get(column.table_id)
+                if name is None:
+                    continue
                 table_columns.setdefault(name, {})[column.column_name] = column.data_type
 
     concept_name_by_id = {c.id: c.name for c in concepts_rows}
@@ -144,9 +318,6 @@ async def retrieve_ontology_context_from_db(
 
     def _norm_status(val: str) -> CertStatus:
         return "certified" if val == "certified" else "draft"
-
-    def _norm_dialect(val: str) -> Dialect:
-        return "clickhouse" if val == "clickhouse" else "postgres"
 
     concepts_detail: list[ConceptDetail] = [
         {
@@ -169,6 +340,9 @@ async def retrieve_ontology_context_from_db(
             "audience": _norm_audience(r.audience),
             "description": r.description,
             "sql_predicate": r.sql_predicate,
+            "applies_to": [
+                concept_name_by_id[c] for c in r.applies_to_concept_ids if c in concept_name_by_id
+            ],
         }
         for r in rules_rows
     ]
@@ -176,11 +350,12 @@ async def retrieve_ontology_context_from_db(
         {
             "id": str(a.id),
             "name": a.name,
-            "dialect": _norm_dialect(a.dialect),
+            "dialect": _as_dialect(a.dialect),
             "status": _norm_status(a.status),
             "audience": _norm_audience(a.audience),
             "description": a.description,
             "sql_expression": a.sql_expression,
+            "concept": concept_name_by_id.get(a.concept_id) if a.concept_id else None,
         }
         for a in attrs_rows
     ]
@@ -245,4 +420,8 @@ async def retrieve_ontology_context_from_db(
         rules_detail=rules_detail,
         metrics_detail=metrics_detail,
         relationships_detail=relationships_detail,
+        golden_examples=golden_examples_for_audience(
+            golden_rows, execution_mode=execution_mode, source_catalog=source_catalog
+        ),
+        retrieval_mode="pruned" if pruned else "full",
     )

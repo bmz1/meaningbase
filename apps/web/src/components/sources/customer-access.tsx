@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { OntologyChat } from '~/components/chat/chat'
+import { VercelChat } from '~/components/chat/vercel-chat'
 import { SourceAnnotations } from '~/components/sources/source-annotations'
 import { Button } from '~/components/ui/button'
 import {
@@ -96,9 +96,9 @@ export function CustomerAccess({
                   End preview
                 </Button>
               </div>
-              <OntologyChat
-                mode="b2b2b"
+              <VercelChat
                 embedToken={preview.token}
+                tenant={preview.customer}
                 versionId={version.id}
                 sourceLabel={`${source.name} · ${preview.customer} · Published v${version.version_num}`}
               />

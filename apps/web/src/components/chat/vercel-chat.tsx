@@ -1,6 +1,14 @@
 import { useChat } from '@ai-sdk/react'
 import { DefaultChatTransport, type UIMessage, getToolName, isTextUIPart, isToolUIPart } from 'ai'
-import { AlertCircle, BarChart3, ShieldCheck, Sparkles, Table2 } from 'lucide-react'
+import {
+  AlertCircle,
+  BarChart3,
+  BookOpen,
+  MessageSquareText,
+  ShieldCheck,
+  Sparkles,
+  Table2,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ExecuteGovernedSqlOutput,
@@ -10,6 +18,7 @@ import {
   InspectOntologyCard,
   type InspectOntologyOutput,
 } from '~/components/chat/generative-ui'
+import { OntologyToolStep, isOntologyExplorationTool } from '~/components/chat/ontology-tool-step'
 import { PromptForm } from '~/components/chat/prompt-form'
 import { Badge } from '~/components/ui/badge'
 
@@ -52,9 +61,55 @@ const STARTER_PROMPTS: Array<SuggestedPrompt> = [
   },
 ]
 
-export function VercelChat({ embedToken, tenant }: { embedToken?: string; tenant?: string }) {
+const MODEL_EXPLORATION_PROMPTS: Array<SuggestedPrompt> = [
+  {
+    title: 'What can I ask?',
+    subtitle: 'Tour the business concepts in this model',
+    prompt: 'What kinds of questions can I ask about this data?',
+    badge: 'Explore',
+    icon: MessageSquareText,
+  },
+  {
+    title: 'Certified metrics',
+    subtitle: 'List the metrics you can rely on',
+    prompt: 'Which certified metrics does this model define?',
+    badge: 'Explore',
+    icon: BookOpen,
+  },
+]
+
+function startersFor(
+  versionId: string | undefined,
+  starterQuestions: ReadonlyArray<string>,
+): Array<SuggestedPrompt> {
+  if (!versionId) return STARTER_PROMPTS
+  const examples = starterQuestions.slice(0, 2).map((question) => ({
+    title: question,
+    subtitle: 'Verified example question',
+    prompt: question,
+    badge: 'Verified',
+    icon: Sparkles,
+  }))
+  return [...examples, ...MODEL_EXPLORATION_PROMPTS]
+}
+
+export function VercelChat({
+  embedToken,
+  tenant,
+  versionId,
+  sourceLabel,
+  starterQuestions = [],
+}: {
+  embedToken?: string
+  tenant?: string
+  /** Published model version to bind the conversation to; omitted means the sample airline. */
+  versionId?: string
+  sourceLabel?: string
+  starterQuestions?: ReadonlyArray<string>
+}) {
   const mode = embedToken ? 'b2b2b' : 'internal'
   const activeTenant = tenant ?? 'Customer'
+  const starters = startersFor(versionId, starterQuestions)
   const [input, setInput] = useState('')
   const decisionModel = 'gemini-decision-1'
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -64,6 +119,7 @@ export function VercelChat({ embedToken, tenant }: { embedToken?: string; tenant
   headersRef.current = {
     'X-Decision-Model': decisionModel,
     ...(embedToken ? { 'X-Embed-Token': embedToken } : {}),
+    ...(versionId ? { 'X-Ontology-Version': versionId } : {}),
   }
 
   const transport = useMemo(
@@ -75,8 +131,8 @@ export function VercelChat({ embedToken, tenant }: { embedToken?: string; tenant
     [],
   )
 
-  // Isolate chat thread per mode & tenant so B2B2B contexts never mix
-  const chatId = `ontosql-${mode}-${mode === 'b2b2b' ? activeTenant : 'internal'}`
+  // Isolate chat thread per model version, mode & tenant so B2B2B contexts never mix
+  const chatId = `ontosql-${versionId ?? 'sample'}-${mode}-${mode === 'b2b2b' ? activeTenant : 'internal'}`
 
   const { messages, sendMessage, status, stop, error, setMessages, clearError } = useChat({
     id: chatId,
@@ -122,14 +178,15 @@ export function VercelChat({ embedToken, tenant }: { embedToken?: string; tenant
                 Chat With Your Governed Data
               </h2>
               <p className="mt-1.5 max-w-xl text-sm text-muted-foreground">
-                Ask analytical questions in plain English. OntoSQL inspects your semantic ontology,
-                enforces fail-closed <code className="font-mono">sqlglot</code> CTE-Shadowing, and
-                streams interactive charts, KPIs, tables, and provenance directly into chat.
+                Have a conversation about your data. OntoSQL searches the business model, asks when
+                a question is ambiguous, checks every query with fail-closed{' '}
+                <code className="font-mono">sqlglot</code> CTE-Shadowing, and answers with charts,
+                tables, and provenance. Follow-up questions build on earlier answers.
               </p>
 
               {/* Starter Prompt Cards */}
               <div className="mt-8 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2">
-                {STARTER_PROMPTS.map((item) => {
+                {starters.map((item) => {
                   const Icon = item.icon
                   return (
                     <button
@@ -196,6 +253,19 @@ export function VercelChat({ embedToken, tenant }: { embedToken?: string; tenant
                         input?: Record<string, unknown>
                         output?: unknown
                         errorText?: string
+                      }
+
+                      if (isOntologyExplorationTool(toolName)) {
+                        return (
+                          <OntologyToolStep
+                            key={idx}
+                            tool={toolName}
+                            state={partRecord.state}
+                            input={partRecord.input}
+                            output={partRecord.output}
+                            errorText={partRecord.errorText}
+                          />
+                        )
                       }
 
                       if (toolName === 'inspect_ontology') {
@@ -265,7 +335,7 @@ export function VercelChat({ embedToken, tenant }: { embedToken?: string; tenant
             }}
             isStreaming={isStreaming}
             hasMessages={messages.length > 0}
-            scope={mode === 'b2b2b' ? activeTenant : 'Sample airline data'}
+            scope={sourceLabel ?? (mode === 'b2b2b' ? activeTenant : 'Sample airline data')}
           />
         </div>
       </div>
