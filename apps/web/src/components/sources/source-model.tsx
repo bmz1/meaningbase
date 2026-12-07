@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router'
+import { Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { OntologyGraph } from '~/components/dashboard/ontology-graph'
 import { ModelHealthBanner, useModelHealth } from '~/components/sources/model-health'
@@ -124,6 +125,7 @@ export function SourceModel({
             </Button>
           ) : (
             <Button disabled={busy} onClick={() => void draft()}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
               {busy ? 'Building model…' : version ? 'Create new draft' : 'Generate draft'}
             </Button>
           )}
@@ -149,11 +151,7 @@ export function SourceModel({
         </div>
       )}
       <ModelHealthBanner report={health} published={version?.status === 'published'} />
-      {busy && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Building the draft. This can take a few minutes.
-        </p>
-      )}
+      {busy && <DraftProgress sourceName={source.name} />}
       {draftNote && (
         <p role="status" className="text-sm text-muted-foreground">
           {draftNote}
@@ -389,4 +387,73 @@ function sourceGraph(
       }),
     })),
   }
+}
+
+const DRAFT_STEPS = [
+  'Reads the profiled tables and columns',
+  'Drafts business concepts, terms, metrics and rules',
+  'Links each concept to its table and joins',
+  'Indexes the model for search',
+] as const
+
+function formatElapsed(seconds: number): string {
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return minutes ? `${minutes}m ${String(rest).padStart(2, '0')}s` : `${rest}s`
+}
+
+/** Shown while the model draft is generated. */
+function DraftProgress({ sourceName }: { sourceName: string }) {
+  const [elapsed, setElapsed] = useState(0)
+
+  useEffect(() => {
+    const started = Date.now()
+    const timer = window.setInterval(
+      () => setElapsed(Math.floor((Date.now() - started) / 1000)),
+      1000,
+    )
+    return () => window.clearInterval(timer)
+  }, [])
+
+  return (
+    <section
+      role="status"
+      aria-live="polite"
+      className="space-y-4 rounded-xl border border-border bg-card p-5"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <Loader2
+            className="mt-0.5 h-5 w-5 animate-spin text-muted-foreground"
+            aria-hidden="true"
+          />
+          <div>
+            <p className="text-sm font-medium">Building the business model for {sourceName}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              This usually takes one to a few minutes. Keep this page open.
+            </p>
+          </div>
+        </div>
+        <span className="text-xs tabular-nums text-muted-foreground" aria-label="Elapsed time">
+          {formatElapsed(elapsed)}
+        </span>
+      </div>
+      <ul className="space-y-1.5 pl-8 text-xs text-muted-foreground">
+        {DRAFT_STEPS.map((label) => (
+          <li key={label} className="list-disc">
+            {label}
+          </li>
+        ))}
+      </ul>
+      <div className="grid gap-3 sm:grid-cols-2" aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="space-y-2 rounded-lg border border-border p-4">
+            <div className="h-3 w-1/3 animate-pulse rounded bg-muted" />
+            <div className="h-2.5 w-5/6 animate-pulse rounded bg-muted" />
+            <div className="h-2.5 w-2/3 animate-pulse rounded bg-muted" />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
 }

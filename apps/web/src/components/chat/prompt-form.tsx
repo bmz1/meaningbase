@@ -61,7 +61,7 @@ export function PromptForm({
       />
 
       {/* InputGroup Addon Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-muted-foreground">{scope}</span>
           {hasMessages && !isStreaming && (

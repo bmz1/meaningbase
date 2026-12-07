@@ -137,8 +137,14 @@ function SourceDashboard({
   ]
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-5 py-8 lg:px-8">
-      <header className="space-y-3">
+    <div
+      className={cn(
+        'mx-auto max-w-6xl px-5 py-8 lg:px-8',
+        // The Ask view fills the window so only the conversation scrolls.
+        view === 'ask' ? 'flex flex-col gap-6 md:h-full md:py-6' : 'space-y-6',
+      )}
+    >
+      <header className="shrink-0 space-y-3">
         <nav
           aria-label="Breadcrumb"
           className="flex items-center gap-1 text-sm text-muted-foreground"
@@ -325,7 +331,12 @@ function SourceAsk({
 
   if (conversational)
     return (
-      <VercelChat versionId={version.id} sourceLabel={sourceLabel} starterQuestions={starters} />
+      <VercelChat
+        versionId={version.id}
+        sourceLabel={sourceLabel}
+        starterQuestions={starters}
+        className="h-[75dvh] min-h-[420px] md:h-auto md:min-h-0 md:flex-1"
+      />
     )
 
   return (

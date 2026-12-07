@@ -28,7 +28,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const title = navigation.find(({ to }) => to === activeDestination)?.label ?? 'OntoSQL'
 
   return (
-    <div className="flex min-h-screen flex-col bg-sidebar text-foreground md:flex-row">
+    <div className="flex min-h-screen flex-col bg-sidebar text-foreground md:h-dvh md:min-h-0 md:flex-row md:overflow-hidden">
       <aside
         id="workspace-sidebar"
         className={cn(
@@ -110,7 +110,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Separator orientation="vertical" className="mr-2 h-4" />
           <span className="text-sm font-medium">{title}</span>
         </header>
-        <div className="min-w-0 flex-1">{children}</div>
+        <div className="min-w-0 flex-1 md:min-h-0 md:overflow-y-auto">{children}</div>
       </main>
     </div>
   )

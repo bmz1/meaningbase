@@ -505,7 +505,7 @@ export function GovernedSqlResultCard({
         )}
 
         {effectiveTab === 'table' && (
-          <div className="max-h-72 overflow-auto rounded-lg border border-border">
+          <div className="-mx-4 -my-4 max-h-72 overflow-auto">
             {output.rows.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
                 Query returned 0 rows.

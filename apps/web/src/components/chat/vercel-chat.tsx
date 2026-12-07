@@ -16,7 +16,7 @@ import {
   answerSqlOf,
 } from '~/components/chat/assistant-message'
 import { PromptForm } from '~/components/chat/prompt-form'
-import { Badge } from '~/components/ui/badge'
+import { cn } from '~/lib/utils'
 
 interface SuggestedPrompt {
   title: string
@@ -103,6 +103,7 @@ export function VercelChat({
   versionId,
   sourceLabel,
   starterQuestions = [],
+  className,
 }: {
   embedToken?: string
   tenant?: string
@@ -110,6 +111,8 @@ export function VercelChat({
   versionId?: string
   sourceLabel?: string
   starterQuestions?: ReadonlyArray<string>
+  /** Sizing for the chat panel; defaults to a viewport-based height. */
+  className?: string
 }) {
   const mode = embedToken ? 'b2b2b' : 'internal'
   const activeTenant = tenant ?? 'Customer'
@@ -191,23 +194,22 @@ export function VercelChat({
   }
 
   return (
-    <div className="flex h-[calc(100vh-8.5rem)] min-h-[560px] flex-col overflow-hidden rounded-xl border border-border bg-background">
+    <div
+      className={cn(
+        'flex flex-col overflow-hidden bg-background',
+        // Embedded uses (e.g. the customer preview) get a frame; full-page chat stays frameless.
+        className ?? 'h-[calc(100vh-8.5rem)] min-h-[560px] rounded-xl border border-border',
+      )}
+    >
       {/* Scrollable Conversation Area */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 lg:px-8">
-        <div className="mx-auto max-w-4xl space-y-6">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6">
+        <div className="mx-auto flex min-h-full max-w-4xl flex-col gap-6">
           {messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-10 text-center">
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-muted/50">
-                <Sparkles className="h-6 w-6 text-foreground" />
+            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+              <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
+                <Sparkles className="h-5 w-5 text-foreground" />
               </div>
-              <div className="flex items-center gap-2">
-                <Badge variant={mode === 'b2b2b' ? 'warning' : 'info'}>
-                  {mode === 'b2b2b'
-                    ? `Viewing as customer: ${activeTenant}`
-                    : 'Full workspace access'}
-                </Badge>
-              </div>
-              <h2 className="mt-3 text-xl font-semibold tracking-tight">
+              <h2 className="text-xl font-semibold tracking-tight">
                 Ask a question about your data
               </h2>
               <p className="mt-1.5 max-w-xl text-sm text-muted-foreground">
@@ -215,9 +217,14 @@ export function VercelChat({
                 question is ambiguous, you'll be asked to clarify. Follow-ups build on earlier
                 answers.
               </p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {mode === 'b2b2b'
+                  ? `Viewing as customer: ${activeTenant}`
+                  : 'Full workspace access'}
+              </p>
 
               {/* Starter Prompt Cards */}
-              <div className="mt-8 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2">
+              <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-2 text-left sm:grid-cols-2">
                 {starters.map((item) => {
                   const Icon = item.icon
                   return (
@@ -225,18 +232,13 @@ export function VercelChat({
                       key={item.title}
                       type="button"
                       onClick={() => handleSubmit(item.prompt)}
-                      className="group flex flex-col justify-between gap-2 rounded-xl border border-border bg-card p-4 text-left transition-all hover:border-ring hover:shadow-xs"
+                      className="group flex items-start gap-3 rounded-xl bg-muted/50 px-4 py-3 text-left transition-colors hover:bg-muted"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-2 text-xs font-semibold">
-                          <Icon className="h-3.5 w-3.5 text-muted-foreground group-hover:text-foreground" />
-                          {item.title}
-                        </span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {item.badge}
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-muted-foreground">{item.subtitle}</p>
+                      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground group-hover:text-foreground" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium">{item.title}</span>
+                        <span className="block text-xs text-muted-foreground">{item.subtitle}</span>
+                      </span>
                     </button>
                   )
                 })}
@@ -249,7 +251,7 @@ export function VercelChat({
                 className={message.role === 'user' ? 'flex justify-end' : 'flex items-start gap-3'}
               >
                 {message.role === 'assistant' && (
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-muted/60">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted">
                     <Sparkles className="h-3.5 w-3.5 text-foreground" />
                   </div>
                 )}
@@ -284,7 +286,7 @@ export function VercelChat({
       </div>
 
       {/* Bottom Sticky Prompt Composer (shadcn chatbot-template pattern) */}
-      <div className="border-t border-border bg-background/95 px-4 py-3 backdrop-blur lg:px-8">
+      <div className="px-4 pt-2 pb-1">
         <div className="mx-auto max-w-4xl">
           <PromptForm
             value={input}

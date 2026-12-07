@@ -179,9 +179,9 @@ export function AssistantMessage({
             // While working the trace is forced open; only the user's own toggles are kept.
             if (!working) setTraceOpen(event.currentTarget.open)
           }}
-          className="group rounded-xl border border-border bg-muted/20 text-xs"
+          className="group text-xs"
         >
-          <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 py-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
             {working ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
@@ -197,7 +197,7 @@ export function AssistantMessage({
               </span>
             )}
           </summary>
-          <div className="space-y-2 border-t border-border/70 px-3.5 py-3">
+          <div className="mt-2 space-y-2 border-l-2 border-border pl-4">
             {trace.map(([index, part]) =>
               isTextUIPart(part) ? (
                 <div key={index} className="text-muted-foreground">
