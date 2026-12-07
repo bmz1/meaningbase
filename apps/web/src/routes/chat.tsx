@@ -20,7 +20,7 @@ function ChatPage() {
 
   useEffect(() => {
     if (sample || isLoading) return
-    const saved = localStorage.getItem('ontosql:last-source')
+    const saved = localStorage.getItem('meaningbase:last-source')
     const sourceId =
       sources.find((source) => source.id === saved && source.published_version)?.id ?? inferred
     if (sourceId)

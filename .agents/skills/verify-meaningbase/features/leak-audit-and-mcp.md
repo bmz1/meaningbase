@@ -10,7 +10,7 @@ Internal administrators can trigger a 20-attack automated cross-tenant penetrati
 ## How to get to it (user POV)
 - Route `/` → Tab `B2B2B & MCP` (or Sidebar `B2B2B Embed & MCP`) → Button `Run Zero-Leak Audit`.
 - API entry points: `POST /v1/evals/leak-audit`, `POST /v1/cache/invalidate`.
-- MCP server: `just mcp` (or `MCP_PORT=13003 ONTOSQL_API_URL=http://127.0.0.1:18000 apps/api/.venv/bin/python apps/mcp/server.py`).
+- MCP server: `just mcp` (or `MCP_PORT=13003 MEANINGBASE_API_URL=http://127.0.0.1:18000 apps/api/.venv/bin/python apps/mcp/server.py`).
 
 ## Driving it with Browser + curl
 

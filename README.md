@@ -95,8 +95,8 @@ cp .env.self-host.example .env.self-host
 Fill in `.env.self-host`. Generate each secret separately:
 
 ```bash
-openssl rand -hex 32                          # ONTOSQL_DB_PASSWORD, B2B2B_JWT_SECRET,
-                                              # ONTOSQL_STUDIO_PASSWORD, ONTOSQL_STUDIO_API_TOKEN
+openssl rand -hex 32                          # MEANINGBASE_DB_PASSWORD, B2B2B_JWT_SECRET,
+                                              # MEANINGBASE_STUDIO_PASSWORD, MEANINGBASE_STUDIO_API_TOKEN
 openssl rand -base64 32 | tr '+/' '-_'        # DSN_ENCRYPTION_KEY (keep it for upgrades and restores)
 ```
 
@@ -107,7 +107,7 @@ the stack with the Titanic sample database:
 docker compose --env-file .env.self-host -f compose.self-host.yml --profile titanic up --build -d
 ```
 
-Open <http://localhost:3000> and sign in with `ONTOSQL_STUDIO_USER` / `ONTOSQL_STUDIO_PASSWORD`.
+Open <http://localhost:3000> and sign in with `MEANINGBASE_STUDIO_USER` / `MEANINGBASE_STUDIO_PASSWORD`.
 
 ### Try it with the Titanic dataset
 
@@ -183,7 +183,7 @@ under **Customer access** (the sample airline filters on `airline_org_id`):
 
 ```bash
 curl -X POST http://localhost:8000/v1/embed/tokens \
-  -H "Authorization: Bearer $ONTOSQL_STUDIO_API_TOKEN" \
+  -H "Authorization: Bearer $MEANINGBASE_STUDIO_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"end_tenant_id": "acme", "claims": {"airline_org_id": "acme"}, "ttl_seconds": 3600}'
 ```
@@ -216,7 +216,7 @@ credentials or model keys; it forwards the caller's token to the API.
 | `get_provenance_audit` | Recent questions and what each one used |
 
 ```bash
-ONTOSQL_API_URL=http://127.0.0.1:8000 ONTOSQL_EMBED_TOKEN=<token> just mcp   # streamable HTTP on :3003
+MEANINGBASE_API_URL=http://127.0.0.1:8000 MEANINGBASE_EMBED_TOKEN=<token> just mcp   # streamable HTTP on :3003
 ```
 
 ## Security model

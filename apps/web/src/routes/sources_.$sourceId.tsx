@@ -92,7 +92,7 @@ function SourceDashboard({
   }
 
   useEffect(() => {
-    if (view === 'ask' && published) localStorage.setItem('ontosql:last-source', source.id)
+    if (view === 'ask' && published) localStorage.setItem('meaningbase:last-source', source.id)
   }, [published, source.id, view])
 
   const tabs: { value: View; label: string }[] = [

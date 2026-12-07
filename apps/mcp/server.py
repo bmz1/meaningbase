@@ -50,14 +50,14 @@ class McpSettings:
         except ValueError as exc:
             raise ValueError(f"Invalid MCP_PORT '{port_raw}': {exc}") from exc
 
-        base_url = os.getenv("ONTOSQL_API_URL", "http://127.0.0.1:8000").strip().rstrip("/")
+        base_url = os.getenv("MEANINGBASE_API_URL", "http://127.0.0.1:8000").strip().rstrip("/")
         if not base_url.startswith(("http://", "https://")):
-            raise ValueError(f"ONTOSQL_API_URL must start with http:// or https://, got '{base_url}'")
+            raise ValueError(f"MEANINGBASE_API_URL must start with http:// or https://, got '{base_url}'")
 
         return cls(
             api_base_url=base_url,
-            default_embed_token=os.getenv("ONTOSQL_EMBED_TOKEN", ""),
-            default_auth_token=os.getenv("ONTOSQL_AUTH_TOKEN", ""),
+            default_embed_token=os.getenv("MEANINGBASE_EMBED_TOKEN", ""),
+            default_auth_token=os.getenv("MEANINGBASE_AUTH_TOKEN", ""),
             port=port,
         )
 
