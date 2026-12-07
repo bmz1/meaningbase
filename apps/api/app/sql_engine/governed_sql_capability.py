@@ -29,6 +29,8 @@ GOVERNED_SQL_INSTRUCTIONS = """Run queries only with `execute_governed_sql`: one
 grounded in what the ontology tools returned. List every concept, metric and term the query relies
 on in `concepts_used` (exact model names); answers are labelled by how reviewed those are. A guard rewrites it for the caller's tenant scope and
 may block it; if blocked, explain why in plain words rather than retrying a workaround.
+If the result has a `database_error` (e.g. a misspelled column or a type mismatch), fix the SQL
+and call the tool once more; if it fails again, say the query could not run.
 Choose `visualization`: "bar" for category comparisons, "line" for time series, "kpi" for a single
 number, "table" for row lists. Set `x_key` / `y_key` to exact SELECT aliases."""
 
@@ -38,6 +40,28 @@ governed_sql_capability: Capability[OntologyDeps] = Capability(
     instructions=GOVERNED_SQL_INSTRUCTIONS,
     description="Execute read-only SQL through the fail-closed tenant guard.",
 )
+
+
+_MAX_DB_ERROR_CHARS = 240
+
+
+def _database_error_hint(exc: BaseException) -> str | None:
+    """A short, credential-free reason the agent can use to correct its SQL.
+
+    Only statement-level PostgreSQL errors qualify (SQLSTATE class 22 data exception, 42 syntax
+    error or undefined object): their primary message names the offending identifier or type.
+    Connection, timeout and server errors return None so no DSN or host detail reaches the model.
+    """
+    if not isinstance(exc, psycopg.Error):
+        return None
+    sqlstate = exc.sqlstate or ""
+    if not sqlstate.startswith(("22", "42")):
+        return None
+    lines = (exc.diag.message_primary or str(exc)).strip().splitlines()
+    message = lines[0].strip() if lines else ""
+    if not message:
+        return None
+    return message[:_MAX_DB_ERROR_CHARS]
 
 
 def _json_safe(value: Any) -> Any:
@@ -105,6 +129,7 @@ async def execute_governed_sql(
     rows: list[dict[str, Any]] = []
     status_val: Literal["answered", "sql_preview_only"] = "sql_preview_only"
     exec_note: str | None = None
+    database_error: str | None = None
 
     if deps.execute_query:
         try:
@@ -116,7 +141,13 @@ async def execute_governed_sql(
             rows = [{k: _json_safe(v) for k, v in r.items()} for r in raw_rows]
             status_val = "answered"
         except (psycopg.Error, ClickHouseError, OSError, TimeoutError) as exc:
-            logger.warning("Chat agent %s execution failed: %s", run_dialect, type(exc).__name__)
+            database_error = _database_error_hint(exc)
+            logger.warning(
+                "Chat agent %s execution failed: %s (%s)",
+                run_dialect,
+                type(exc).__name__,
+                database_error or "no detail",
+            )
             exec_note = (
                 "The database could not run this query; showing the verified SQL. "
                 "You can rephrase the question or try again."
@@ -137,6 +168,7 @@ async def execute_governed_sql(
         "x_key": x_key,
         "y_key": y_key,
         "note": exec_note,
+        "database_error": database_error,
         "generated_sql": sql,
         "guarded_sql": guarded.guarded_sql,
         "columns": columns,

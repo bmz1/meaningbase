@@ -103,6 +103,11 @@ export function answerSqlOf(message: UIMessage): string | null {
   return null
 }
 
+function isAnsweredQuery(part: Part): boolean {
+  const output = (part as unknown as ToolPartView).output as ExecuteGovernedSqlOutput | undefined
+  return output?.status === 'answered'
+}
+
 /**
  * Splits a reply into the answer (result cards and the text after them) and the trace
  * (exploration steps and the narration between them), which is collapsed by default.
@@ -125,7 +130,10 @@ function splitParts(parts: ReadonlyArray<Part>) {
   parts.forEach((part, index) => {
     const name = toolName(part)
     if (name === FOLLOW_UP_TOOL) return
-    if (name === ANSWER_TOOL) answer.push([index, part])
+    // A failed query the agent then corrected is part of how it got there, not the answer.
+    if (name === ANSWER_TOOL && index < boundary && !isAnsweredQuery(part))
+      trace.push([index, part])
+    else if (name === ANSWER_TOOL) answer.push([index, part])
     else if (name) trace.push([index, part])
     else if (isTextUIPart(part) && part.text.trim()) {
       if (index <= boundary) trace.push([index, part])
