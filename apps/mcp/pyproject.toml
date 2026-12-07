@@ -1,0 +1,9 @@
+[project]
+name = "ontosql-mcp"
+version = "0.1.0"
+description = "Stateless Dual-Mode & White-Label B2B2B FastMCP Server for OntoSQL"
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=2.0.0",
+    "httpx>=0.28.1",
+]

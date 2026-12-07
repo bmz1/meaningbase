@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Build outputs
+dist/
+.output/
+.nitro/
+.tanstack/
+.vinxi/
+apps/web/src/routeTree.gen.ts
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# OS & editor
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+.env.self-host

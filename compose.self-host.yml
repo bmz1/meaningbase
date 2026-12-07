@@ -1,0 +1,103 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: onto
+      POSTGRES_PASSWORD: ${ONTOSQL_DB_PASSWORD:?Set ONTOSQL_DB_PASSWORD}
+      POSTGRES_DB: semantic_ontology
+    volumes:
+      - onto_metadata:/var/lib/postgresql/data
+      - ./sample-data/postgres/01_extensions_and_sample_db.sql:/docker-entrypoint-initdb.d/01_sample.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onto -d semantic_ontology"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  titanic:
+    profiles: [titanic]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: titanic_admin
+      POSTGRES_PASSWORD: titanic_fixture_admin
+      POSTGRES_DB: titanic
+    volumes:
+      - titanic_pg_data:/var/lib/postgresql/data
+      - ./sample-data/titanic/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./sample-data/titanic/passengers.csv:/seed/passengers.csv:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=titanic_readonly psql -h 127.0.0.1 -U titanic_reader -d titanic -tAc 'SELECT count(*) FROM titanic.passengers' | grep -qx 891"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - onto_cache:/data
+    restart: unless-stopped
+
+  migrate:
+    build: ./apps/api
+    image: ontosql-api:local
+    environment: &api-env
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+asyncpg://onto:${ONTOSQL_DB_PASSWORD}@postgres:5432/semantic_ontology
+      DATABASE_URL_SYNC: postgresql+psycopg://onto:${ONTOSQL_DB_PASSWORD}@postgres:5432/semantic_ontology
+      VALKEY_URL: redis://valkey:6379/0
+      SAMPLE_POSTGRES_DSN: postgresql://onto_readonly:onto_readonly_pass@postgres:5432/sample_airline
+      DSN_ENCRYPTION_KEY: ${DSN_ENCRYPTION_KEY:?Set DSN_ENCRYPTION_KEY}
+      B2B2B_JWT_SECRET: ${B2B2B_JWT_SECRET:?Set B2B2B_JWT_SECRET}
+      STUDIO_API_TOKEN: ${ONTOSQL_STUDIO_API_TOKEN:?Set ONTOSQL_STUDIO_API_TOKEN}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      LLM_MODEL_SQL_GEN: ${LLM_MODEL_SQL_GEN:-google-gla:gemini-4-hydrogen}
+      AUTO_DRAFT_TIMEOUT_SECONDS: ${AUTO_DRAFT_TIMEOUT_SECONDS:-180}
+      LLM_MODEL_DRAFT_ONTOLOGY: ${LLM_MODEL_DRAFT_ONTOLOGY:-google-gla:gemini-4-hydrogen}
+      DECISION_MODEL: ${DECISION_MODEL:-gemini-decision-1}
+      DECISION_PROVIDER: ${DECISION_PROVIDER:-gemini}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-2}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-gemini}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: [".venv/bin/alembic", "upgrade", "head"]
+
+  api:
+    image: ontosql-api:local
+    environment: *api-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  studio:
+    build: ./apps/web
+    environment:
+      BACKEND_URL: http://api:8000
+      ONTOSQL_STUDIO_USER: ${ONTOSQL_STUDIO_USER:-operator}
+      ONTOSQL_STUDIO_PASSWORD: ${ONTOSQL_STUDIO_PASSWORD:?Set ONTOSQL_STUDIO_PASSWORD}
+      ONTOSQL_STUDIO_API_TOKEN: ${ONTOSQL_STUDIO_API_TOKEN:?Set ONTOSQL_STUDIO_API_TOKEN}
+    ports:
+      - "127.0.0.1:${ONTOSQL_WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  onto_metadata:
+  onto_cache:
+  titanic_pg_data:

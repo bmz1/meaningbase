@@ -1,0 +1,639 @@
+import {
+  BarChart3,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Database,
+  Loader2,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Table2,
+} from 'lucide-react'
+import { useMemo, useState } from 'react'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import { Badge } from '~/components/ui/badge'
+import { Button } from '~/components/ui/button'
+import { cn } from '~/lib/utils'
+
+export interface InspectOntologyOutput {
+  execution_mode: 'internal' | 'b2b2b'
+  end_tenant_id?: string | null
+  decision_model: string
+  answerability: string
+  target_dialect: 'postgres' | 'clickhouse'
+  is_safe_read_intent: boolean
+  relevant_candidate_ids: Array<string>
+  candidate_scores: Record<string, number>
+  concepts?: Array<Record<string, unknown>>
+  business_rules?: Array<Record<string, unknown>>
+}
+
+export interface ExecuteGovernedSqlOutput {
+  status: 'answered' | 'sql_preview_only' | 'blocked'
+  title: string
+  dialect: 'postgres' | 'clickhouse'
+  visualization?: 'auto' | 'bar' | 'line' | 'kpi' | 'table'
+  x_key?: string | null
+  y_key?: string | null
+  note?: string | null
+  error?: string | null
+  generated_sql?: string | null
+  guarded_sql?: string | null
+  columns: Array<string>
+  rows: Array<Record<string, unknown>>
+  provenance?: {
+    execution_mode: 'internal' | 'b2b2b'
+    end_tenant_id?: string | null
+    concepts_considered?: Array<string>
+    rules_applied?: Array<string>
+    scoped_tables?: Array<string>
+    bound_params?: Record<string, unknown>
+    scoped_sql_hash?: string | null
+    execution_ms?: number
+  }
+}
+
+export interface GoldenExampleItem {
+  question: string
+  dialect: string
+  audience: string
+  sql: string
+}
+
+/** Tool 1 Generative UI: Ontology Subgraph & Decision API Gate */
+export function InspectOntologyCard({
+  state,
+  output,
+  errorText,
+}: {
+  state: string
+  output?: InspectOntologyOutput
+  errorText?: string
+}) {
+  const [expanded, setExpanded] = useState(false)
+
+  if (state === 'input-streaming' || state === 'input-available') {
+    return (
+      <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-600" />
+        <span>Inspecting semantic ontology & scoring candidates with Decision Gate…</span>
+      </div>
+    )
+  }
+
+  if (state === 'output-error' || !output) {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900">
+        Ontology inspection failed: {errorText || 'No output returned'}
+      </div>
+    )
+  }
+
+  const topScores = Object.entries(output.candidate_scores || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+
+  const answerable = output.answerability === 'answerable'
+
+  return (
+    <div className="rounded-xl border border-border bg-muted/20 text-xs">
+      <button
+        type="button"
+        onClick={() => setExpanded((e) => !e)}
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-muted/40"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <CheckCircle2
+            className={cn(
+              'h-3.5 w-3.5 shrink-0',
+              answerable ? 'text-emerald-600' : 'text-amber-600',
+            )}
+          />
+          <span className="font-medium">Ontology & Decision Gate</span>
+          <Badge variant={answerable ? 'success' : 'warning'} className="text-[10px]">
+            {output.answerability}
+          </Badge>
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {output.target_dialect}
+          </Badge>
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {output.decision_model}
+          </Badge>
+        </div>
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="space-y-2.5 border-t border-border/70 px-3.5 py-2.5">
+          {topScores.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Top Calibrated Relevance Scores
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {topScores.map(([id, score]) => (
+                  <span
+                    key={id}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[10px]"
+                  >
+                    <span>{id}</span>
+                    <span className="font-semibold text-emerald-700">
+                      {(score * 100).toFixed(0)}%
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <span>
+              Mode:{' '}
+              <strong className="text-foreground">
+                {output.execution_mode === 'b2b2b'
+                  ? `B2B2B (${output.end_tenant_id ?? 'scoped'})`
+                  : 'Internal'}
+              </strong>
+            </span>
+            <span>·</span>
+            <span>{output.concepts?.length ?? 0} concepts in scope</span>
+            <span>·</span>
+            <span>{output.business_rules?.length ?? 0} business rules</span>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function formatCell(val: unknown): string {
+  if (val == null) return '—'
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return String(val)
+  }
+  return JSON.stringify(val)
+}
+
+/** Tool 2 Generative UI: Governed SQL Result with Recharts, KPI, Table, Guarded SQL & Provenance */
+export function GovernedSqlResultCard({
+  state,
+  input,
+  output,
+  errorText,
+}: {
+  state: string
+  input?: Record<string, unknown>
+  output?: ExecuteGovernedSqlOutput
+  errorText?: string
+}) {
+  const [copied, setCopied] = useState(false)
+
+  // Determine best default view and chart keys
+  const chartInfo = useMemo(() => {
+    if (!output || output.rows.length === 0 || output.columns.length === 0) {
+      return { canChart: false, isKpi: false, xKey: '', yKeys: [] as Array<string> }
+    }
+
+    const numericCols = output.columns.filter((col) => {
+      const sample = output.rows[0]?.[col]
+      return (
+        typeof sample === 'number' ||
+        (typeof sample === 'string' && sample !== '' && !Number.isNaN(Number(sample)))
+      )
+    })
+    const labelCols = output.columns.filter((col) => !numericCols.includes(col))
+
+    const isKpi =
+      output.visualization === 'kpi' ||
+      (output.rows.length === 1 && numericCols.length >= 1 && output.columns.length <= 3)
+
+    const xKey =
+      (output.x_key && output.columns.includes(output.x_key) ? output.x_key : labelCols[0]) ??
+      output.columns[0]
+
+    const preferredY =
+      output.y_key && output.columns.includes(output.y_key)
+        ? [output.y_key]
+        : numericCols.slice(0, 2)
+
+    const canChart =
+      output.rows.length >= 2 &&
+      preferredY.length > 0 &&
+      output.visualization !== 'table' &&
+      output.visualization !== 'kpi'
+
+    return { canChart, isKpi, xKey, yKeys: preferredY }
+  }, [output])
+
+  const defaultTab = useMemo<'visual' | 'table' | 'sql' | 'provenance'>(() => {
+    if (!output) return 'table'
+    if (output.status === 'sql_preview_only' || output.rows.length === 0) return 'sql'
+    if (chartInfo.canChart || chartInfo.isKpi) return 'visual'
+    return 'table'
+  }, [output, chartInfo.canChart, chartInfo.isKpi])
+
+  const [activeTab, setActiveTab] = useState<'visual' | 'table' | 'sql' | 'provenance'>(defaultTab)
+
+  if (state === 'input-streaming' || state === 'input-available') {
+    const pendingTitle = typeof input?.title === 'string' ? input.title : 'Running governed query'
+    return (
+      <div className="space-y-2 rounded-xl border border-border bg-card p-4 shadow-xs">
+        <div className="flex items-center gap-2 text-xs font-medium">
+          <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+          <span>{pendingTitle}…</span>
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          Validating SQL AST with fail-closed sqlglot CTE-Shadowing & executing read-only query.
+        </p>
+      </div>
+    )
+  }
+
+  if (state === 'output-error' || !output) {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-900">
+        SQL tool error: {errorText || 'Execution failed'}
+      </div>
+    )
+  }
+
+  if (output.status === 'blocked') {
+    return (
+      <div className="space-y-2.5 rounded-xl border border-red-200 bg-red-50/70 p-4 text-xs text-red-950">
+        <div className="flex items-center gap-2 font-semibold text-red-900">
+          <ShieldAlert className="h-4 w-4 shrink-0" />
+          <span>Blocked by Fail-Closed SQL Guard</span>
+          <Badge variant="danger" className="text-[10px]">
+            {output.provenance?.execution_mode ?? 'b2b2b'}
+          </Badge>
+        </div>
+        <p className="text-red-900/90">{output.error}</p>
+        {output.generated_sql && (
+          <pre className="overflow-x-auto rounded-md border border-red-200 bg-white/80 p-2.5 font-mono text-[11px] text-red-950">
+            {output.generated_sql}
+          </pre>
+        )}
+      </div>
+    )
+  }
+
+  const normalizedChartData = output.rows.map((row) => {
+    const next: Record<string, string | number> = {}
+    for (const col of output.columns) {
+      const val = row[col]
+      if (chartInfo.yKeys.includes(col)) {
+        next[col] = typeof val === 'number' ? val : Number(val ?? 0)
+      } else {
+        next[col] = formatCell(val)
+      }
+    }
+    return next
+  })
+
+  async function copySql() {
+    const sqlText = output?.guarded_sql || output?.generated_sql || ''
+    if (!sqlText) return
+    await navigator.clipboard.writeText(sqlText)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1600)
+  }
+
+  const effectiveTab =
+    activeTab === 'visual' && !chartInfo.canChart && !chartInfo.isKpi ? 'table' : activeTab
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+      {/* Card Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-emerald-600" />
+          <span className="text-xs font-semibold">{output.title || 'Governed Query Result'}</span>
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {output.dialect}
+          </Badge>
+          <Badge variant="success" className="text-[10px]">
+            {output.rows.length} row{output.rows.length === 1 ? '' : 's'}
+          </Badge>
+          {output.provenance?.execution_ms != null && (
+            <span className="font-mono text-[10px] text-muted-foreground">
+              {output.provenance.execution_ms}ms
+            </span>
+          )}
+        </div>
+
+        {/* Interactive View Switcher */}
+        <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5 text-[11px]">
+          {(chartInfo.canChart || chartInfo.isKpi) && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('visual')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+                effectiveTab === 'visual'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <BarChart3 className="h-3 w-3" />
+              {chartInfo.isKpi ? 'KPI' : 'Chart'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('table')}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+              effectiveTab === 'table'
+                ? 'bg-primary text-primary-foreground'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Table2 className="h-3 w-3" />
+            Table
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('sql')}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+              effectiveTab === 'sql'
+                ? 'bg-primary text-primary-foreground'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Code2 className="h-3 w-3" />
+            Guarded SQL
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('provenance')}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+              effectiveTab === 'provenance'
+                ? 'bg-primary text-primary-foreground'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Sparkles className="h-3 w-3" />
+            Provenance
+          </button>
+        </div>
+      </div>
+
+      {/* Optional Note */}
+      {output.note && (
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-[11px] text-amber-900">
+          {output.note}
+        </div>
+      )}
+
+      {/* Body */}
+      <div className="p-4">
+        {effectiveTab === 'visual' && chartInfo.isKpi && output.rows[0] && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {output.columns.map((col) => (
+              <div key={col} className="rounded-lg border border-border bg-muted/20 p-4">
+                <p className="font-mono text-[11px] uppercase tracking-wide text-muted-foreground">
+                  {col.replace(/_/g, ' ')}
+                </p>
+                <p className="mt-1.5 text-2xl font-bold tracking-tight">
+                  {typeof output.rows[0][col] === 'number'
+                    ? (output.rows[0][col] as number).toLocaleString()
+                    : formatCell(output.rows[0][col])}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {effectiveTab === 'visual' && !chartInfo.isKpi && chartInfo.canChart && (
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              {output.visualization === 'line' ? (
+                <LineChart
+                  data={normalizedChartData}
+                  margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
+                  <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: '8px',
+                      border: '1px solid #e4e4e7',
+                      fontSize: '12px',
+                    }}
+                  />
+                  {chartInfo.yKeys.map((yk, idx) => (
+                    <Line
+                      key={yk}
+                      type="monotone"
+                      dataKey={yk}
+                      stroke={idx === 0 ? '#0f172a' : '#0284c7'}
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                    />
+                  ))}
+                </LineChart>
+              ) : (
+                <BarChart
+                  data={normalizedChartData}
+                  margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
+                  <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: '8px',
+                      border: '1px solid #e4e4e7',
+                      fontSize: '12px',
+                    }}
+                  />
+                  {chartInfo.yKeys.map((yk, idx) => (
+                    <Bar
+                      key={yk}
+                      dataKey={yk}
+                      fill={idx === 0 ? '#0f172a' : '#0284c7'}
+                      radius={[6, 6, 0, 0]}
+                    />
+                  ))}
+                </BarChart>
+              )}
+            </ResponsiveContainer>
+          </div>
+        )}
+
+        {effectiveTab === 'table' && (
+          <div className="max-h-72 overflow-auto rounded-lg border border-border">
+            {output.rows.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">
+                Query returned 0 rows.
+              </div>
+            ) : (
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="sticky top-0 bg-muted/80 text-[11px] text-muted-foreground backdrop-blur">
+                  <tr>
+                    {output.columns.map((col) => (
+                      <th key={col} className="whitespace-nowrap px-3 py-2 font-mono font-medium">
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {output.rows.map((row, idx) => (
+                    <tr key={idx} className="hover:bg-muted/20">
+                      {output.columns.map((col) => (
+                        <td
+                          key={col}
+                          className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px]"
+                        >
+                          {formatCell(row[col])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {effectiveTab === 'sql' && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                Fail-Closed CTE-Shadowed SQL ({output.dialect})
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => void copySql()}
+              >
+                {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copied ? 'Copied' : 'Copy SQL'}
+              </Button>
+            </div>
+            <pre className="max-h-64 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-[11px] leading-relaxed">
+              {output.guarded_sql || output.generated_sql}
+            </pre>
+            {output.provenance?.bound_params &&
+              Object.keys(output.provenance.bound_params).length > 0 && (
+                <div className="rounded-md border border-border bg-muted/30 px-3 py-2 font-mono text-[11px]">
+                  <span className="font-semibold">Bound JWT Claims:</span>{' '}
+                  {JSON.stringify(output.provenance.bound_params)}
+                </div>
+              )}
+          </div>
+        )}
+
+        {effectiveTab === 'provenance' && output.provenance && (
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+            <div className="space-y-1 rounded-lg border border-border bg-muted/20 p-3">
+              <p className="text-[11px] font-medium text-muted-foreground">Execution Isolation</p>
+              <p className="font-medium">
+                {output.provenance.execution_mode === 'b2b2b'
+                  ? `B2B2B End-Tenant (${output.provenance.end_tenant_id ?? 'scoped'})`
+                  : 'Internal Workspace Steward'}
+              </p>
+              <p className="font-mono text-[11px] text-muted-foreground">
+                Scoped tables: {output.provenance.scoped_tables?.join(', ') || 'none'}
+              </p>
+            </div>
+            <div className="space-y-1 rounded-lg border border-border bg-muted/20 p-3">
+              <p className="text-[11px] font-medium text-muted-foreground">Ontology Grounding</p>
+              <p className="text-[11px]">
+                Concepts:{' '}
+                {output.provenance.concepts_considered?.join(', ') || 'Inferred from graph'}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                Rules: {output.provenance.rules_applied?.join(', ') || 'Standard schema joins'}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Tool 3 Generative UI: Golden SQL Examples Pill */
+export function GoldenExamplesCard({
+  state,
+  output,
+}: {
+  state: string
+  output?: Array<GoldenExampleItem>
+}) {
+  const [open, setOpen] = useState(false)
+
+  if (state === 'input-streaming' || state === 'input-available') {
+    return (
+      <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3.5 py-2 text-xs text-muted-foreground">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <span>Loading certified Golden SQL examples…</span>
+      </div>
+    )
+  }
+
+  const items = Array.isArray(output) ? output : []
+  return (
+    <div className="rounded-xl border border-border bg-muted/20 text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left hover:bg-muted/40"
+      >
+        <div className="flex items-center gap-2">
+          <BookOpen className="h-3.5 w-3.5 text-muted-foreground" />
+          <span className="font-medium">Golden SQL Reference ({items.length})</span>
+        </div>
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+        )}
+      </button>
+      {open && (
+        <div className="space-y-2 border-t border-border/70 p-3">
+          {items.map((item, idx) => (
+            <div key={idx} className="space-y-1 rounded-md border border-border bg-background p-2">
+              <div className="flex items-center gap-1.5">
+                <Database className="h-3 w-3 text-muted-foreground" />
+                <span className="font-medium">{item.question}</span>
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {item.dialect}
+                </Badge>
+              </div>
+              <pre className="overflow-x-auto font-mono text-[10px] text-muted-foreground">
+                {item.sql}
+              </pre>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

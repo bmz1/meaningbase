@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: onto-postgres
+    environment:
+      POSTGRES_USER: onto
+      POSTGRES_PASSWORD: onto_dev_pass
+      POSTGRES_DB: semantic_ontology
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./sample-data/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onto -d semantic_ontology"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  titanic:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: titanic_admin
+      POSTGRES_PASSWORD: titanic_fixture_admin
+      POSTGRES_DB: titanic
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - titanic_pg_data:/var/lib/postgresql/data
+      - ./sample-data/titanic/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./sample-data/titanic/passengers.csv:/seed/passengers.csv:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=titanic_readonly psql -h 127.0.0.1 -U titanic_reader -d titanic -tAc 'SELECT count(*) FROM titanic.passengers' | grep -qx 891"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: onto-valkey
+    command: ["valkey-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: onto-clickhouse
+    environment:
+      CLICKHOUSE_DB: sample_airline_events
+      CLICKHOUSE_USER: ch_admin
+      CLICKHOUSE_PASSWORD: ch_admin_pass
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ./sample-data/clickhouse/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  pg_data:
+  valkey_data:
+  ch_data:
+  titanic_pg_data:
