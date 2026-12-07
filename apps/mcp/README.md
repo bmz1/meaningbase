@@ -1,6 +1,6 @@
-# OntoSQL FastMCP Server (`apps/mcp`)
+# meaningbase FastMCP Server (`apps/mcp`)
 
-Stateless **Streamable HTTP** MCP server exposing OntoSQL's certified ontology, answerability checks, CTE-shadowed Text-to-SQL, and Provenance Ledger to Claude, Cursor, ChatGPT, or custom enterprise agents.
+Stateless **Streamable HTTP** MCP server exposing meaningbase's certified ontology, answerability checks, CTE-shadowed Text-to-SQL, and Provenance Ledger to Claude, Cursor, ChatGPT, or custom enterprise agents.
 
 ## Run Locally
 ```bash
@@ -12,7 +12,7 @@ just mcp
 ```json
 {
   "mcpServers": {
-    "ontosql": {
+    "meaningbase": {
       "url": "http://127.0.0.1:3003/mcp"
     }
   }

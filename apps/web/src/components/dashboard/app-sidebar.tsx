@@ -60,7 +60,7 @@ export function AppSidebar({
           </div>
           {!isCollapsed && (
             <div className="min-w-0">
-              <div className="truncate text-sm font-semibold tracking-tight">OntoSQL</div>
+              <div className="truncate text-sm font-semibold tracking-tight">meaningbase</div>
               <div className="truncate text-[11px] text-muted-foreground">
                 Internal + B2B2B Studio
               </div>

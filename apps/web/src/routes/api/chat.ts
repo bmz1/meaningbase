@@ -39,7 +39,7 @@ export const Route = createFileRoute('/api/chat')({
         } catch (err) {
           return new Response(
             JSON.stringify({
-              error: `OntoSQL API unreachable at ${backendUrl}: ${err instanceof Error ? err.message : String(err)}`,
+              error: `meaningbase API unreachable at ${backendUrl}: ${err instanceof Error ? err.message : String(err)}`,
             }),
             {
               status: 502,

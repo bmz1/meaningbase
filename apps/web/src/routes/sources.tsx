@@ -1,6 +1,7 @@
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowRight, Database, Plus } from 'lucide-react'
 import { useState } from 'react'
+import { cn } from '~/lib/utils'
 import { AddSourceWizard } from '~/components/sources/add-source-wizard'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
@@ -14,12 +15,15 @@ function SourcesPage() {
   const navigate = useNavigate()
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 px-5 py-8 lg:px-8">
+    <div
+      className={cn(
+        'mx-auto space-y-6 px-5 py-8 lg:px-8',
+        adding ? 'max-w-2xl lg:box-content' : 'max-w-5xl',
+      )}
+    >
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {adding ? 'Add data source' : 'Data sources'}
-          </h1>
+          <h1 className="text-2xl">{adding ? 'Add data source' : 'Data sources'}</h1>
           {!adding && (
             <p className="mt-1 text-sm text-muted-foreground">
               Connect a database, review its business model, and make it available in Ask.

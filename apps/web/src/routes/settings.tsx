@@ -17,9 +17,14 @@ const providerNames = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
+  openai_compatible: 'OpenAI-compatible (LiteLLM, vLLM, Ollama)',
 }
 
 type Provider = keyof typeof providerNames
+
+function missingSetup(provider: Provider): string {
+  return provider === 'openai_compatible' ? 'Base URL not set' : 'API key missing'
+}
 
 function SettingsPage() {
   const [settings, setSettings] = useState<ProviderSettings | null>(null)
@@ -78,7 +83,7 @@ function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-5 py-8 lg:px-8">
-      <h1 className="text-2xl font-semibold">Settings</h1>
+      <h1 className="text-2xl">Settings</h1>
       <section
         id="generation"
         className="max-w-2xl space-y-5 rounded-xl border border-border p-5 sm:p-6"
@@ -122,7 +127,7 @@ function SettingsPage() {
                 {settings.providers.map((item) => (
                   <option key={item.id} value={item.id} disabled={!item.configured}>
                     {providerNames[item.id]}
-                    {item.configured ? '' : ' (API key missing)'}
+                    {item.configured ? '' : ` (${missingSetup(item.id)})`}
                   </option>
                 ))}
               </select>
@@ -145,9 +150,20 @@ function SettingsPage() {
                   required
                   maxLength={160}
                   value={model}
+                  placeholder={
+                    provider === 'openai_compatible'
+                      ? 'e.g. gpt-4o or ollama/qwen2.5-coder'
+                      : undefined
+                  }
                   onChange={(event) => setModel(event.target.value)}
                   className="block w-full rounded-md border border-input bg-background px-3 py-2"
                 />
+                {provider === 'openai_compatible' && (
+                  <span className="block text-xs font-normal text-muted-foreground">
+                    The model name your server exposes, such as a LiteLLM model alias. The server
+                    address is set with <code>OPENAI_COMPATIBLE_BASE_URL</code>.
+                  </span>
+                )}
               </label>
             ) : (
               <dl className="space-y-1 text-sm text-muted-foreground">
@@ -168,11 +184,14 @@ function SettingsPage() {
             <div className="flex flex-wrap gap-2">
               {settings.providers.map((item) => (
                 <Badge key={item.id} variant={item.configured ? 'success' : 'outline'}>
-                  {providerNames[item.id]} · {item.configured ? 'Configured' : 'API key missing'}
+                  {providerNames[item.id]} ·{' '}
+                  {item.configured ? 'Configured' : missingSetup(item.id)}
                 </Badge>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">Manage API keys on your OntoSQL server.</p>
+            <p className="text-xs text-muted-foreground">
+              Manage API keys and server addresses on your meaningbase server.
+            </p>
             <div className="flex items-center gap-3">
               <Button disabled={busy || Boolean(provider && !model.trim())}>
                 {busy ? 'Saving…' : 'Save provider'}

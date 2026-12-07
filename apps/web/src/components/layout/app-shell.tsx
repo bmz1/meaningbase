@@ -1,15 +1,9 @@
 import { Link, useRouterState } from '@tanstack/react-router'
-import {
-  Database,
-  Layers,
-  MessageSquare,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings,
-} from 'lucide-react'
+import { Database, MessageSquare, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Button } from '~/components/ui/button'
 import { Separator } from '~/components/ui/separator'
+import { LogoMark } from '~/components/brand/logo'
 import { cn } from '~/lib/utils'
 
 const navigation = [
@@ -25,10 +19,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const inSources = pathname === '/sources' || pathname.startsWith('/sources/')
   const inAsk = pathname === '/chat' || (inSources && search.view === 'ask')
   const activeDestination = inAsk ? '/chat' : inSources ? '/sources' : pathname
-  const title = navigation.find(({ to }) => to === activeDestination)?.label ?? 'OntoSQL'
+  const title = navigation.find(({ to }) => to === activeDestination)?.label ?? 'meaningbase'
 
   return (
-    <div className="flex min-h-screen flex-col bg-sidebar text-foreground md:flex-row">
+    <div className="flex min-h-screen flex-col bg-sidebar text-foreground md:h-dvh md:min-h-0 md:flex-row md:overflow-hidden">
       <aside
         id="workspace-sidebar"
         className={cn(
@@ -39,18 +33,21 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         <Link
           to="/sources"
-          aria-label="OntoSQL data sources"
+          aria-label="meaningbase data sources"
           onClick={() => setMobileSidebarOpen(false)}
           className={cn(
             'flex items-center gap-2.5 rounded-lg px-2 py-1 hover:bg-sidebar-accent/60',
             sidebarCollapsed && 'md:justify-center md:px-0',
           )}
         >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <Layers className="h-4 w-4" aria-hidden="true" />
-          </span>
-          <span className={cn('truncate text-sm font-semibold', sidebarCollapsed && 'md:sr-only')}>
-            OntoSQL
+          <LogoMark />
+          <span
+            className={cn(
+              'truncate text-[15px] font-semibold tracking-tight',
+              sidebarCollapsed && 'md:sr-only',
+            )}
+          >
+            meaning<span className="text-brand">base</span>
           </span>
         </Link>
 
@@ -110,7 +107,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Separator orientation="vertical" className="mr-2 h-4" />
           <span className="text-sm font-medium">{title}</span>
         </header>
-        <div className="min-w-0 flex-1">{children}</div>
+        <div className="relative min-w-0 flex-1 md:min-h-0 md:overflow-y-auto">{children}</div>
       </main>
     </div>
   )

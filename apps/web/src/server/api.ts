@@ -14,6 +14,7 @@ import type {
   GuardPreviewResponse,
   HealthResponse,
   LeakAuditReport,
+  OntologyHealthReport,
   OntologyVersionDetail,
   ProfileSourceResponse,
   PublishVersionResponse,
@@ -33,6 +34,7 @@ export type {
   GuardPreviewResponse,
   HealthResponse,
   LeakAuditReport,
+  OntologyHealthReport,
   OntologyVersionDetail,
   ProfileSourceResponse,
   PublishVersionResponse,
@@ -300,6 +302,17 @@ export const getOntologyVersionFn = createServerFn({ method: 'POST' })
     ),
   )
 
+export const getVersionHealthFn = createServerFn({ method: 'POST' })
+  .validator((data: { versionId: string }) => data)
+  .handler(async ({ data }): Promise<OntologyHealthReport | null> =>
+    ServerRuntime.runPromise(
+      Effect.gen(function* () {
+        const api = yield* OntoApiService
+        return yield* api.getVersionHealth(data.versionId)
+      }).pipe(Effect.catchTag('BackendUnavailableError', () => Effect.succeed(null))),
+    ),
+  )
+
 export const listSourceTablesFn = createServerFn({ method: 'POST' })
   .validator((data: { sourceId: string }) => data)
   .handler(async ({ data }): Promise<Array<SourceTableItem>> =>
@@ -492,7 +505,7 @@ export const verifyCustomerTokenFn = createServerFn({ method: 'POST' })
       : null
   })
 
-type Provider = 'google' | 'openai' | 'anthropic' | 'openrouter'
+type Provider = 'google' | 'openai' | 'anthropic' | 'openrouter' | 'openai_compatible'
 export type OpenRouterModelKind = 'generation' | 'decision' | 'reranker'
 export interface ProviderSettings {
   generation_model: string | null

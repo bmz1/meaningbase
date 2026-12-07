@@ -17,6 +17,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
 from app.config import get_settings
+from app.sql_engine.answer_trust import assess_answer_trust
 from app.sql_engine.guard import Dialect, SqlGuardError, guard_and_rewrite_sql
 from app.sql_engine.ontology_capability import OntologyDeps
 
@@ -25,10 +26,19 @@ __all__ = ["execute_governed_sql", "governed_sql_capability"]
 logger = logging.getLogger(__name__)
 
 GOVERNED_SQL_INSTRUCTIONS = """Run queries only with `execute_governed_sql`: one read-only SELECT
-grounded in what the ontology tools returned. A guard rewrites it for the caller's tenant scope and
+grounded in what the ontology tools returned. List every concept, metric and term the query relies
+on in `concepts_used` (exact model names); answers are labelled by how reviewed those are. A guard rewrites it for the caller's tenant scope and
 may block it; if blocked, explain why in plain words rather than retrying a workaround.
-Choose `visualization`: "bar" for category comparisons, "line" for time series, "kpi" for a single
-number, "table" for row lists. Set `x_key` / `y_key` to exact SELECT aliases."""
+If the result has a `database_error` (e.g. a misspelled column or a type mismatch), fix the SQL
+and call the tool once more; if it fails again, say the query could not run.
+Choose `visualization`: "bar" for category comparisons, "stacked_bar" for how a total splits
+into parts, "pie" for shares of one total across at most 8 categories (one label, one measure),
+"line" for time series, "kpi" for a single number, "table" only for detail rows or many-column
+results (aggregated breakdowns are charted). Set `x_key` / `y_key` to exact SELECT aliases.
+For a breakdown by two dimensions (e.g. survivors by age group and sex) return one row per pair
+and set `series_key` to the splitting column (here sex): the chart draws one coloured series per
+value, stacked for "stacked_bar", side by side for "bar", one line each for "line". Order rows by
+`x_key` in its natural order."""
 
 
 governed_sql_capability: Capability[OntologyDeps] = Capability(
@@ -36,6 +46,28 @@ governed_sql_capability: Capability[OntologyDeps] = Capability(
     instructions=GOVERNED_SQL_INSTRUCTIONS,
     description="Execute read-only SQL through the fail-closed tenant guard.",
 )
+
+
+_MAX_DB_ERROR_CHARS = 240
+
+
+def _database_error_hint(exc: BaseException) -> str | None:
+    """A short, credential-free reason the agent can use to correct its SQL.
+
+    Only statement-level PostgreSQL errors qualify (SQLSTATE class 22 data exception, 42 syntax
+    error or undefined object): their primary message names the offending identifier or type.
+    Connection, timeout and server errors return None so no DSN or host detail reaches the model.
+    """
+    if not isinstance(exc, psycopg.Error):
+        return None
+    sqlstate = exc.sqlstate or ""
+    if not sqlstate.startswith(("22", "42")):
+        return None
+    lines = (exc.diag.message_primary or str(exc)).strip().splitlines()
+    message = lines[0].strip() if lines else ""
+    if not message:
+        return None
+    return message[:_MAX_DB_ERROR_CHARS]
 
 
 def _json_safe(value: Any) -> Any:
@@ -52,9 +84,10 @@ async def execute_governed_sql(
     sql: str,
     dialect: Dialect,
     title: str,
-    visualization: Literal["auto", "bar", "line", "kpi", "table"] = "auto",
+    visualization: Literal["auto", "bar", "stacked_bar", "line", "pie", "kpi", "table"] = "auto",
     x_key: str | None = None,
     y_key: str | None = None,
+    series_key: str | None = None,
     concepts_used: list[str] | None = None,
     rules_used: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -103,6 +136,7 @@ async def execute_governed_sql(
     rows: list[dict[str, Any]] = []
     status_val: Literal["answered", "sql_preview_only"] = "sql_preview_only"
     exec_note: str | None = None
+    database_error: str | None = None
 
     if deps.execute_query:
         try:
@@ -114,20 +148,35 @@ async def execute_governed_sql(
             rows = [{k: _json_safe(v) for k, v in r.items()} for r in raw_rows]
             status_val = "answered"
         except (psycopg.Error, ClickHouseError, OSError, TimeoutError) as exc:
-            logger.warning("Chat agent %s execution failed: %s", run_dialect, type(exc).__name__)
+            database_error = _database_error_hint(exc)
+            logger.warning(
+                "Chat agent %s execution failed: %s (%s)",
+                run_dialect,
+                type(exc).__name__,
+                database_error or "no detail",
+            )
             exec_note = (
                 "The database could not run this query; showing the verified SQL. "
                 "You can rephrase the question or try again."
             )
 
+    trust = assess_answer_trust(
+        sql=sql,
+        dialect=run_dialect,
+        concepts_used=concepts_used or [],
+        context=deps.target.context,
+    )
     return {
         "status": status_val,
+        "trust": trust.model_dump(),
         "title": title,
         "dialect": run_dialect,
         "visualization": visualization,
         "x_key": x_key,
         "y_key": y_key,
+        "series_key": series_key,
         "note": exec_note,
+        "database_error": database_error,
         "generated_sql": sql,
         "guarded_sql": guarded.guarded_sql,
         "columns": columns,

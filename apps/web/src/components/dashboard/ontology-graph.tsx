@@ -41,12 +41,16 @@ export function OntologyGraph({ ontology, relationships }: OntologyGraphProps) {
           borderRadius: 10,
           padding: '8px 10px',
           border: isBlocked
-            ? '1px solid #fca5a5'
+            ? '1px solid oklch(0.82 0.08 25)'
             : isInherited
-              ? '1px solid #fcd34d'
-              : '1px solid #cbd5e1',
-          background: isBlocked ? '#fef2f2' : isInherited ? '#fffbeb' : '#ffffff',
-          color: '#0f172a',
+              ? '1px solid var(--highlight)'
+              : '1px solid var(--border)',
+          background: isBlocked
+            ? 'oklch(0.97 0.02 25)'
+            : isInherited
+              ? 'oklch(0.98 0.03 85)'
+              : 'var(--card)',
+          color: 'var(--foreground)',
         },
       })
     })
@@ -76,12 +80,16 @@ export function OntologyGraph({ ontology, relationships }: OntologyGraphProps) {
           borderRadius: 10,
           padding: '8px 10px',
           border: isInternal
-            ? '1px solid #fca5a5'
+            ? '1px solid oklch(0.82 0.08 25)'
             : isSubtype
-              ? '1px solid #7dd3fc'
-              : '1px solid #6ee7b7',
-          background: isInternal ? '#fef2f2' : isSubtype ? '#f0f9ff' : '#ecfdf5',
-          color: '#0f172a',
+              ? '1px solid var(--chart-3)'
+              : '1px solid var(--chart-3)',
+          background: isInternal
+            ? 'oklch(0.97 0.02 25)'
+            : isSubtype
+              ? 'oklch(0.97 0.02 185)'
+              : 'oklch(0.97 0.02 185)',
+          color: 'var(--foreground)',
         },
       })
 
@@ -92,7 +100,7 @@ export function OntologyGraph({ ontology, relationships }: OntologyGraphProps) {
           source: `tbl:${c.table}`,
           target: `concept:${c.id}`,
           animated: true,
-          style: { stroke: '#94a3b8', strokeDasharray: '4 4' },
+          style: { stroke: 'var(--muted-foreground)', strokeDasharray: '4 4' },
         })
 
       // Parent -> Subtype inheritance edge
@@ -104,9 +112,9 @@ export function OntologyGraph({ ontology, relationships }: OntologyGraphProps) {
             source: parentNodeId,
             target: `concept:${c.id}`,
             label: 'subclass',
-            labelStyle: { fontSize: 10, fill: '#0369a1' },
-            markerEnd: { type: MarkerType.ArrowClosed, color: '#0284c7' },
-            style: { stroke: '#0284c7', strokeWidth: 1.5 },
+            labelStyle: { fontSize: 10, fill: 'var(--brand)' },
+            markerEnd: { type: MarkerType.ArrowClosed, color: 'oklch(0.48 0.2 278)' },
+            style: { stroke: 'var(--brand)', strokeWidth: 1.5 },
           })
         }
       }
@@ -130,9 +138,9 @@ export function OntologyGraph({ ontology, relationships }: OntologyGraphProps) {
           width: 205,
           borderRadius: 10,
           padding: '8px 10px',
-          border: '1px solid #c4b5fd',
-          background: '#f5f3ff',
-          color: '#3b0764',
+          border: '1px solid oklch(0.8 0.08 278)',
+          background: 'oklch(0.96 0.025 278)',
+          color: 'oklch(0.3 0.12 278)',
         },
       })
 
@@ -144,8 +152,8 @@ export function OntologyGraph({ ontology, relationships }: OntologyGraphProps) {
             source: cNodeId,
             target: ruleNodeId,
             label: 'governs',
-            labelStyle: { fontSize: 10, fill: '#6d28d9' },
-            style: { stroke: '#7c3aed', strokeWidth: 1.5 },
+            labelStyle: { fontSize: 10, fill: 'var(--brand)' },
+            style: { stroke: 'var(--brand)', strokeWidth: 1.5 },
           })
         }
       })

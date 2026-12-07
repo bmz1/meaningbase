@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 __all__ = ["Settings", "get_settings"]
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "OntoSQL API"
+    app_name: str = "meaningbase API"
     environment: Literal["development", "staging", "production"] = "development"
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr = SecretStr("")
     openai_api_key: SecretStr = SecretStr("")
     typesafe_api_key: SecretStr = SecretStr("")
+    # Any OpenAI-compatible server (LiteLLM proxy, vLLM, Ollama, LM Studio): base URL incl. /v1.
+    openai_compatible_base_url: str = ""
+    openai_compatible_api_key: SecretStr = SecretStr("")
 
     llm_model_sql_gen: str = "google-gla:gemini-4-hydrogen"
     llm_model_draft_ontology: str = "google-gla:gemini-4-hydrogen"
@@ -73,7 +76,7 @@ class Settings(BaseSettings):
     # Embeddings (Default: direct Google Gemini Embedding 2, 1024-dim MRL)
     embedding_model: str = "gemini-embedding-2"
     embedding_dimensions: int = 1024
-    embedding_provider: Literal["gemini", "openrouter", "openai"] = "gemini"
+    embedding_provider: Literal["gemini", "openrouter", "openai", "openai_compatible"] = "gemini"
 
     # Ontology retrieval: hybrid search seeds, subgraph pruning, and verified few-shot examples
     retrieval_top_k: int = Field(default=12, ge=1, le=200)
@@ -84,6 +87,14 @@ class Settings(BaseSettings):
     default_query_row_limit: int = Field(default=500, ge=1, le=50000)
     max_query_row_limit: int = Field(default=5000, ge=1, le=100000)
     query_timeout_seconds: int = Field(default=15, ge=1, le=300)
+
+    @field_validator("openai_compatible_base_url")
+    @classmethod
+    def _validate_openai_compatible_base_url(cls, value: str) -> str:
+        url = value.strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            raise ValueError("OPENAI_COMPATIBLE_BASE_URL must start with http:// or https://.")
+        return url
 
     @model_validator(mode="after")
     def _validate_security_and_limits(self) -> "Settings":

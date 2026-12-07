@@ -145,6 +145,25 @@ export const PublishVersionResponseSchema = Schema.Struct({
 })
 export type PublishVersionResponse = Schema.Schema.Type<typeof PublishVersionResponseSchema>
 
+export const HealthIssueSchema = Schema.Struct({
+  severity: Schema.Literals(['error', 'warning']),
+  code: Schema.String,
+  item_type: Schema.Literals(['model', 'concept', 'metric', 'rule', 'relationship']),
+  item_id: Schema.NullOr(Schema.String),
+  item_name: Schema.NullOr(Schema.String),
+  message: Schema.String,
+})
+export type HealthIssue = Schema.Schema.Type<typeof HealthIssueSchema>
+
+export const OntologyHealthReportSchema = Schema.Struct({
+  version_id: Schema.String,
+  status: Schema.Literals(['ready', 'needs_attention', 'blocked']),
+  error_count: Schema.Number,
+  warning_count: Schema.Number,
+  issues: Schema.Array(HealthIssueSchema),
+})
+export type OntologyHealthReport = Schema.Schema.Type<typeof OntologyHealthReportSchema>
+
 export const AskProvenanceSchema = Schema.Struct({
   execution_mode: Schema.Literals(['internal', 'b2b2b']),
   end_tenant_id: Schema.NullOr(Schema.String),

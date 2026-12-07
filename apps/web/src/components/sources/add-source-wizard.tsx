@@ -86,7 +86,7 @@ export function AddSourceWizard({
   return (
     <form
       onSubmit={submit}
-      className="max-w-2xl space-y-6 rounded-xl border border-border bg-card p-5 sm:p-7"
+      className="space-y-6 rounded-xl border border-border bg-card p-5 sm:p-7"
     >
       <ol aria-label="Connection setup" className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
         {steps.map((label, index) => (

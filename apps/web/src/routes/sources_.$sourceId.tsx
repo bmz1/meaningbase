@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { OntologyChat } from '~/components/chat/chat'
 import { VercelChat } from '~/components/chat/vercel-chat'
 import { CustomerAccess } from '~/components/sources/customer-access'
+import { ModelHealthBanner, useModelHealth } from '~/components/sources/model-health'
 import { SourceModel } from '~/components/sources/source-model'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
@@ -40,7 +41,7 @@ function SourcePage() {
         <Link to="/sources" className="text-sm underline underline-offset-4">
           Data sources
         </Link>
-        <h1 className="text-xl font-semibold">
+        <h1 className="text-xl">
           {isLoading ? 'Loading data source…' : 'Data source unavailable'}
         </h1>
         {!isLoading && (
@@ -68,6 +69,7 @@ function SourceDashboard({
   const published = source.published_version
   const draft = source.latest_version?.status === 'draft' ? source.latest_version : null
   const hasModel = Boolean(source.latest_version)
+  const health = useModelHealth(view === 'overview' ? source.latest_version?.id : undefined)
   const currentStep = !source.table_count ? 0 : !hasModel ? 1 : draft ? 2 : 3
   const currentAction = ['Retry profiling', 'Build model', 'Test draft', 'Ask a question'][
     currentStep
@@ -135,8 +137,14 @@ function SourceDashboard({
   ]
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-5 py-8 lg:px-8">
-      <header className="space-y-3">
+    <div
+      className={cn(
+        'mx-auto max-w-6xl px-5 py-8 lg:px-8',
+        // The Ask view fills the window so only the conversation scrolls.
+        view === 'ask' ? 'flex flex-col gap-6 md:h-full md:py-6' : 'space-y-6',
+      )}
+    >
+      <header className="shrink-0 space-y-3">
         <nav
           aria-label="Breadcrumb"
           className="flex items-center gap-1 text-sm text-muted-foreground"
@@ -148,7 +156,7 @@ function SourceDashboard({
           <span aria-current="page">{source.name}</span>
         </nav>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">{source.name}</h1>
+          <h1 className="text-2xl">{source.name}</h1>
           <Badge variant="outline">
             {source.dialect === 'postgres' ? 'PostgreSQL' : 'ClickHouse'}
           </Badge>
@@ -180,6 +188,21 @@ function SourceDashboard({
 
       {view === 'overview' && (
         <>
+          <ModelHealthBanner
+            report={health}
+            published={source.latest_version?.status === 'published'}
+            action={
+              <Button asChild size="sm" variant="outline">
+                <Link
+                  to="/sources/$sourceId"
+                  params={{ sourceId: source.id }}
+                  search={{ view: 'model' }}
+                >
+                  Review model
+                </Link>
+              </Button>
+            }
+          />
           <section
             aria-label="Source setup"
             className="space-y-4 rounded-xl border border-border p-5"
@@ -308,7 +331,12 @@ function SourceAsk({
 
   if (conversational)
     return (
-      <VercelChat versionId={version.id} sourceLabel={sourceLabel} starterQuestions={starters} />
+      <VercelChat
+        versionId={version.id}
+        sourceLabel={sourceLabel}
+        starterQuestions={starters}
+        className="h-[75dvh] min-h-[420px] md:h-auto md:min-h-0 md:flex-1"
+      />
     )
 
   return (
@@ -335,6 +363,8 @@ function TestQuestions({
   const [publishing, setPublishing] = useState(false)
   const [error, setError] = useState('')
   const draft = source.latest_version?.status === 'draft' ? source.latest_version : null
+  const health = useModelHealth(draft?.id)
+  const blocked = health?.status === 'blocked'
 
   if (!draft)
     return (
@@ -416,7 +446,8 @@ function TestQuestions({
             </Button>
           )}
           <Button
-            disabled={!tested || publishing || savingExample}
+            disabled={!tested || publishing || savingExample || blocked}
+            title={blocked ? 'Fix the problems listed below before publishing.' : undefined}
             onClick={() => void publish(draft.id)}
           >
             {publishing ? 'Publishing…' : 'Publish model'}
@@ -428,6 +459,22 @@ function TestQuestions({
           {error}
         </p>
       )}
+      <ModelHealthBanner
+        report={health}
+        action={
+          blocked ? (
+            <Button asChild size="sm" variant="outline">
+              <Link
+                to="/sources/$sourceId"
+                params={{ sourceId: source.id }}
+                search={{ view: 'model' }}
+              >
+                Fix in model
+              </Link>
+            </Button>
+          ) : undefined
+        }
+      />
       <SourceAsk source={source} version={draft} onAnswered={setTested} />
     </section>
   )

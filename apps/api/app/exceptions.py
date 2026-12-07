@@ -1,4 +1,4 @@
-"""Domain exception hierarchy for OntoSQL API."""
+"""Domain exception hierarchy for meaningbase API."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ __all__ = [
 
 
 class OntoSqlError(Exception):
-    """Base exception for all OntoSQL domain errors."""
+    """Base exception for all meaningbase domain errors."""
 
 
 class ConfigurationError(OntoSqlError, RuntimeError):

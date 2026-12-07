@@ -22,10 +22,10 @@ const selfHostedAccess = createMiddleware().server(async ({ request, next }) => 
   const expected = `Basic ${Buffer.from(`${operator}:${password}`).toString('base64')}`
   const digest = (value: string) => createHash('sha256').update(value).digest()
   if (!timingSafeEqual(digest(request.headers.get('Authorization') ?? ''), digest(expected))) {
-    return new Response('Sign in to OntoSQL.', {
+    return new Response('Sign in to meaningbase.', {
       status: 401,
       headers: {
-        'WWW-Authenticate': 'Basic realm="OntoSQL", charset="UTF-8"',
+        'WWW-Authenticate': 'Basic realm="meaningbase", charset="UTF-8"',
         'Cache-Control': 'no-store',
       },
     })

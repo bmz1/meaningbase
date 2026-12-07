@@ -10,7 +10,6 @@ import {
   Database,
   Loader2,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Table2,
 } from 'lucide-react'
@@ -19,8 +18,12 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
+  Legend,
   Line,
   LineChart,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -28,6 +31,8 @@ import {
 } from 'recharts'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
+import { MAX_SERIES, detectSeriesKey, pivotSeries, seriesDataKey } from '~/lib/chart-series'
+import { formatNumber, formatValue, humanizeColumn, toNumber } from '~/lib/format'
 import { cn } from '~/lib/utils'
 
 export interface InspectOntologyOutput {
@@ -43,13 +48,21 @@ export interface InspectOntologyOutput {
   business_rules?: Array<Record<string, unknown>>
 }
 
+export interface AnswerTrust {
+  level: 'verified' | 'certified' | 'draft'
+  reason: string
+  matched_example?: string | null
+}
+
 export interface ExecuteGovernedSqlOutput {
   status: 'answered' | 'sql_preview_only' | 'blocked'
+  trust?: AnswerTrust
   title: string
   dialect: 'postgres' | 'clickhouse'
-  visualization?: 'auto' | 'bar' | 'line' | 'kpi' | 'table'
+  visualization?: 'auto' | 'bar' | 'stacked_bar' | 'line' | 'pie' | 'kpi' | 'table'
   x_key?: string | null
   y_key?: string | null
+  series_key?: string | null
   note?: string | null
   error?: string | null
   generated_sql?: string | null
@@ -91,7 +104,7 @@ export function InspectOntologyCard({
     return (
       <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
         <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-600" />
-        <span>Inspecting semantic ontology & scoring candidates with Decision Gate…</span>
+        <span>Checking which business definitions apply…</span>
       </div>
     )
   }
@@ -99,7 +112,7 @@ export function InspectOntologyCard({
   if (state === 'output-error' || !output) {
     return (
       <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900">
-        Ontology inspection failed: {errorText || 'No output returned'}
+        Could not check the business model: {errorText || 'No output returned'}
       </div>
     )
   }
@@ -124,16 +137,11 @@ export function InspectOntologyCard({
               answerable ? 'text-emerald-600' : 'text-amber-600',
             )}
           />
-          <span className="font-medium">Ontology & Decision Gate</span>
-          <Badge variant={answerable ? 'success' : 'warning'} className="text-[10px]">
-            {output.answerability}
-          </Badge>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {output.target_dialect}
-          </Badge>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {output.decision_model}
-          </Badge>
+          <span className="font-medium">
+            {answerable
+              ? 'The model covers this question'
+              : 'The model may not fully cover this question'}
+          </span>
         </div>
         {expanded ? (
           <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
@@ -147,7 +155,7 @@ export function InspectOntologyCard({
           {topScores.length > 0 && (
             <div className="space-y-1">
               <p className="text-[11px] font-medium text-muted-foreground">
-                Top Calibrated Relevance Scores
+                Most relevant definitions
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {topScores.map(([id, score]) => (
@@ -170,8 +178,8 @@ export function InspectOntologyCard({
               Mode:{' '}
               <strong className="text-foreground">
                 {output.execution_mode === 'b2b2b'
-                  ? `B2B2B (${output.end_tenant_id ?? 'scoped'})`
-                  : 'Internal'}
+                  ? `Customer view (${output.end_tenant_id ?? 'scoped'})`
+                  : 'Full workspace access'}
               </strong>
             </span>
             <span>·</span>
@@ -185,15 +193,29 @@ export function InspectOntologyCard({
   )
 }
 
-function formatCell(val: unknown): string {
-  if (val == null) return '—'
-  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-    return String(val)
-  }
-  return JSON.stringify(val)
+const TRUST_BADGES: Record<
+  AnswerTrust['level'],
+  { label: string; variant: 'success' | 'info' | 'warning' }
+> = {
+  verified: { label: 'Verified answer', variant: 'success' },
+  certified: { label: 'Reviewed definitions', variant: 'info' },
+  draft: { label: 'Unreviewed — double-check', variant: 'warning' },
 }
 
-/** Tool 2 Generative UI: Governed SQL Result with Recharts, KPI, Table, Guarded SQL & Provenance */
+export function TrustBadge({ trust }: { trust: AnswerTrust }) {
+  const badge = TRUST_BADGES[trust.level]
+  const detail = trust.matched_example
+    ? `${trust.reason} (“${trust.matched_example}”)`
+    : trust.reason
+  return (
+    <Badge variant={badge.variant} className="text-[10px]" title={detail}>
+      {badge.label}
+      <span className="sr-only">: {detail}</span>
+    </Badge>
+  )
+}
+
+/** Result of a governed query: chart or KPI, table, SQL and details. */
 export function GovernedSqlResultCard({
   state,
   input,
@@ -210,16 +232,16 @@ export function GovernedSqlResultCard({
   // Determine best default view and chart keys
   const chartInfo = useMemo(() => {
     if (!output || output.rows.length === 0 || output.columns.length === 0) {
-      return { canChart: false, isKpi: false, xKey: '', yKeys: [] as Array<string> }
+      return {
+        canChart: false,
+        isKpi: false,
+        xKey: '',
+        yKeys: [] as Array<string>,
+        seriesKey: null as string | null,
+      }
     }
 
-    const numericCols = output.columns.filter((col) => {
-      const sample = output.rows[0]?.[col]
-      return (
-        typeof sample === 'number' ||
-        (typeof sample === 'string' && sample !== '' && !Number.isNaN(Number(sample)))
-      )
-    })
+    const numericCols = output.columns.filter((col) => toNumber(output.rows[0]?.[col]) !== null)
     const labelCols = output.columns.filter((col) => !numericCols.includes(col))
 
     const isKpi =
@@ -230,10 +252,9 @@ export function GovernedSqlResultCard({
       (output.x_key && output.columns.includes(output.x_key) ? output.x_key : labelCols[0]) ??
       output.columns[0]
 
-    const preferredY =
-      output.y_key && output.columns.includes(output.y_key)
-        ? [output.y_key]
-        : numericCols.slice(0, 2)
+    const seriesKey = detectSeriesKey(output.rows, xKey, labelCols, output.series_key)
+    const requestedY = output.y_key && output.columns.includes(output.y_key) ? output.y_key : null
+    const preferredY = requestedY ? [requestedY] : numericCols.slice(0, seriesKey ? 1 : 2)
 
     const canChart =
       output.rows.length >= 2 &&
@@ -241,8 +262,18 @@ export function GovernedSqlResultCard({
       output.visualization !== 'table' &&
       output.visualization !== 'kpi'
 
-    return { canChart, isKpi, xKey, yKeys: preferredY }
+    return { canChart, isKpi, xKey, yKeys: preferredY, seriesKey }
   }, [output])
+
+  const numericColumns = useMemo(
+    () =>
+      new Set(
+        (output?.columns ?? []).filter((col) =>
+          (output?.rows ?? []).some((row) => toNumber(row[col]) !== null),
+        ),
+      ),
+    [output],
+  )
 
   const defaultTab = useMemo<'visual' | 'table' | 'sql' | 'provenance'>(() => {
     if (!output) return 'table'
@@ -251,7 +282,9 @@ export function GovernedSqlResultCard({
     return 'table'
   }, [output, chartInfo.canChart, chartInfo.isKpi])
 
-  const [activeTab, setActiveTab] = useState<'visual' | 'table' | 'sql' | 'provenance'>(defaultTab)
+  // Null until the user picks a tab: the default depends on output, which arrives after mount.
+  const [chosenTab, setActiveTab] = useState<'visual' | 'table' | 'sql' | 'provenance' | null>(null)
+  const activeTab = chosenTab ?? defaultTab
 
   if (state === 'input-streaming' || state === 'input-available') {
     const pendingTitle = typeof input?.title === 'string' ? input.title : 'Running governed query'
@@ -262,7 +295,7 @@ export function GovernedSqlResultCard({
           <span>{pendingTitle}…</span>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          Validating SQL AST with fail-closed sqlglot CTE-Shadowing & executing read-only query.
+          Applying access rules and running a read-only query.
         </p>
       </div>
     )
@@ -271,7 +304,7 @@ export function GovernedSqlResultCard({
   if (state === 'output-error' || !output) {
     return (
       <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-900">
-        SQL tool error: {errorText || 'Execution failed'}
+        The query could not run: {errorText || 'unknown error'}
       </div>
     )
   }
@@ -281,10 +314,7 @@ export function GovernedSqlResultCard({
       <div className="space-y-2.5 rounded-xl border border-red-200 bg-red-50/70 p-4 text-xs text-red-950">
         <div className="flex items-center gap-2 font-semibold text-red-900">
           <ShieldAlert className="h-4 w-4 shrink-0" />
-          <span>Blocked by Fail-Closed SQL Guard</span>
-          <Badge variant="danger" className="text-[10px]">
-            {output.provenance?.execution_mode ?? 'b2b2b'}
-          </Badge>
+          <span>This query isn't allowed</span>
         </div>
         <p className="text-red-900/90">{output.error}</p>
         {output.generated_sql && (
@@ -296,18 +326,46 @@ export function GovernedSqlResultCard({
     )
   }
 
-  const normalizedChartData = output.rows.map((row) => {
+  const pivot =
+    chartInfo.seriesKey && chartInfo.yKeys[0]
+      ? pivotSeries(
+          output.rows,
+          chartInfo.xKey,
+          chartInfo.seriesKey,
+          chartInfo.yKeys[0],
+          toNumber,
+          formatValue,
+        )
+      : null
+  const stacked =
+    output.visualization === 'stacked_bar' || (output.visualization === 'auto' && pivot !== null)
+  // Plotted series: one per pivoted value, or one per measure column.
+  const plotted = pivot
+    ? pivot.series.map((label, index) => ({ dataKey: seriesDataKey(index), label }))
+    : chartInfo.yKeys.map((yk) => ({ dataKey: yk, label: humanizeColumn(yk) }))
+  const measureKey = chartInfo.yKeys[0] ?? ''
+  // A pie shows shares of one measure; with a second dimension or too many slices, use bars.
+  const showPie =
+    output.visualization === 'pie' && pivot === null && output.rows.length <= MAX_SERIES
+  const chartColor = (index: number) => `var(--chart-${(index % MAX_SERIES) + 1})`
+  const tooltipFormatter = (value: unknown, name: unknown) => [
+    formatValue(pivot ? measureKey : String(name), value),
+    pivot ? String(name) : humanizeColumn(String(name)),
+  ]
+
+  const rowChartData = output.rows.map((row) => {
     const next: Record<string, string | number> = {}
     for (const col of output.columns) {
       const val = row[col]
       if (chartInfo.yKeys.includes(col)) {
-        next[col] = typeof val === 'number' ? val : Number(val ?? 0)
+        next[col] = toNumber(val) ?? 0
       } else {
-        next[col] = formatCell(val)
+        next[col] = formatValue(col, val)
       }
     }
     return next
   })
+  const normalizedChartData = pivot ? pivot.data : rowChartData
 
   async function copySql() {
     const sqlText = output?.guarded_sql || output?.generated_sql || ''
@@ -325,19 +383,11 @@ export function GovernedSqlResultCard({
       {/* Card Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-emerald-600" />
-          <span className="text-xs font-semibold">{output.title || 'Governed Query Result'}</span>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {output.dialect}
-          </Badge>
-          <Badge variant="success" className="text-[10px]">
-            {output.rows.length} row{output.rows.length === 1 ? '' : 's'}
-          </Badge>
-          {output.provenance?.execution_ms != null && (
-            <span className="font-mono text-[10px] text-muted-foreground">
-              {output.provenance.execution_ms}ms
-            </span>
-          )}
+          <span className="text-xs font-semibold">{output.title || 'Query result'}</span>
+          {output.trust && <TrustBadge trust={output.trust} />}
+          <span className="text-[10px] text-muted-foreground">
+            {output.rows.length.toLocaleString()} row{output.rows.length === 1 ? '' : 's'}
+          </span>
         </div>
 
         {/* Interactive View Switcher */}
@@ -381,7 +431,7 @@ export function GovernedSqlResultCard({
             )}
           >
             <Code2 className="h-3 w-3" />
-            Guarded SQL
+            SQL
           </button>
           <button
             type="button"
@@ -394,7 +444,7 @@ export function GovernedSqlResultCard({
             )}
           >
             <Sparkles className="h-3 w-3" />
-            Provenance
+            Details
           </button>
         </div>
       </div>
@@ -412,13 +462,9 @@ export function GovernedSqlResultCard({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {output.columns.map((col) => (
               <div key={col} className="rounded-lg border border-border bg-muted/20 p-4">
-                <p className="font-mono text-[11px] uppercase tracking-wide text-muted-foreground">
-                  {col.replace(/_/g, ' ')}
-                </p>
-                <p className="mt-1.5 text-2xl font-bold tracking-tight">
-                  {typeof output.rows[0][col] === 'number'
-                    ? (output.rows[0][col] as number).toLocaleString()
-                    : formatCell(output.rows[0][col])}
+                <p className="text-xs text-muted-foreground">{humanizeColumn(col)}</p>
+                <p className="mt-1.5 text-2xl font-bold tracking-tight tabular-nums">
+                  {formatValue(col, output.rows[0][col])}
                 </p>
               </div>
             ))}
@@ -428,27 +474,60 @@ export function GovernedSqlResultCard({
         {effectiveTab === 'visual' && !chartInfo.isKpi && chartInfo.canChart && (
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              {output.visualization === 'line' ? (
+              {showPie ? (
+                <PieChart>
+                  <Tooltip
+                    formatter={(value) => formatValue(measureKey, value)}
+                    contentStyle={{
+                      borderRadius: '8px',
+                      border: '1px solid var(--border)',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+                  <Pie
+                    data={normalizedChartData}
+                    dataKey={measureKey}
+                    nameKey={chartInfo.xKey}
+                    innerRadius="55%"
+                    outerRadius="85%"
+                    paddingAngle={1.5}
+                    stroke="var(--card)"
+                  >
+                    {normalizedChartData.map((_, index) => (
+                      <Cell key={index} fill={chartColor(index)} />
+                    ))}
+                  </Pie>
+                </PieChart>
+              ) : output.visualization === 'line' ? (
                 <LineChart
                   data={normalizedChartData}
                   margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
+                  <YAxis
+                    tick={{ fontSize: 11 }}
+                    tickFormatter={(value: number) => formatNumber(chartInfo.yKeys[0] ?? '', value)}
+                  />
                   <Tooltip
+                    formatter={tooltipFormatter}
                     contentStyle={{
                       borderRadius: '8px',
-                      border: '1px solid #e4e4e7',
+                      border: '1px solid var(--border)',
                       fontSize: '12px',
                     }}
                   />
-                  {chartInfo.yKeys.map((yk, idx) => (
+                  {plotted.length > 1 && (
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+                  )}
+                  {plotted.map(({ dataKey, label }, idx) => (
                     <Line
-                      key={yk}
+                      key={dataKey}
                       type="monotone"
-                      dataKey={yk}
-                      stroke={idx === 0 ? '#0f172a' : '#0284c7'}
+                      dataKey={dataKey}
+                      name={label}
+                      stroke={chartColor(idx)}
                       strokeWidth={2}
                       dot={{ r: 3 }}
                     />
@@ -459,22 +538,31 @@ export function GovernedSqlResultCard({
                   data={normalizedChartData}
                   margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                   <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
+                  <YAxis
+                    tick={{ fontSize: 11 }}
+                    tickFormatter={(value: number) => formatNumber(chartInfo.yKeys[0] ?? '', value)}
+                  />
                   <Tooltip
+                    formatter={tooltipFormatter}
                     contentStyle={{
                       borderRadius: '8px',
-                      border: '1px solid #e4e4e7',
+                      border: '1px solid var(--border)',
                       fontSize: '12px',
                     }}
                   />
-                  {chartInfo.yKeys.map((yk, idx) => (
+                  {plotted.length > 1 && (
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+                  )}
+                  {plotted.map(({ dataKey, label }, idx) => (
                     <Bar
-                      key={yk}
-                      dataKey={yk}
-                      fill={idx === 0 ? '#0f172a' : '#0284c7'}
-                      radius={[6, 6, 0, 0]}
+                      key={dataKey}
+                      dataKey={dataKey}
+                      name={label}
+                      stackId={stacked ? 'stack' : undefined}
+                      fill={chartColor(idx)}
+                      radius={!stacked || idx === plotted.length - 1 ? [6, 6, 0, 0] : [0, 0, 0, 0]}
                     />
                   ))}
                 </BarChart>
@@ -484,7 +572,7 @@ export function GovernedSqlResultCard({
         )}
 
         {effectiveTab === 'table' && (
-          <div className="max-h-72 overflow-auto rounded-lg border border-border">
+          <div className="-mx-4 -my-4 max-h-72 overflow-auto">
             {output.rows.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
                 Query returned 0 rows.
@@ -494,8 +582,15 @@ export function GovernedSqlResultCard({
                 <thead className="sticky top-0 bg-muted/80 text-[11px] text-muted-foreground backdrop-blur">
                   <tr>
                     {output.columns.map((col) => (
-                      <th key={col} className="whitespace-nowrap px-3 py-2 font-mono font-medium">
-                        {col}
+                      <th
+                        key={col}
+                        title={col}
+                        className={cn(
+                          'whitespace-nowrap px-3 py-2 font-medium',
+                          numericColumns.has(col) && 'text-right',
+                        )}
+                      >
+                        {humanizeColumn(col)}
                       </th>
                     ))}
                   </tr>
@@ -506,9 +601,12 @@ export function GovernedSqlResultCard({
                       {output.columns.map((col) => (
                         <td
                           key={col}
-                          className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px]"
+                          className={cn(
+                            'whitespace-nowrap px-3 py-1.5 tabular-nums',
+                            numericColumns.has(col) && 'text-right',
+                          )}
                         >
-                          {formatCell(row[col])}
+                          {formatValue(col, row[col])}
                         </td>
                       ))}
                     </tr>
@@ -523,7 +621,7 @@ export function GovernedSqlResultCard({
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-medium text-muted-foreground">
-                Fail-Closed CTE-Shadowed SQL ({output.dialect})
+                SQL as run, with access rules applied ({output.dialect})
               </span>
               <Button
                 type="button"
@@ -542,7 +640,7 @@ export function GovernedSqlResultCard({
             {output.provenance?.bound_params &&
               Object.keys(output.provenance.bound_params).length > 0 && (
                 <div className="rounded-md border border-border bg-muted/30 px-3 py-2 font-mono text-[11px]">
-                  <span className="font-semibold">Bound JWT Claims:</span>{' '}
+                  <span className="font-semibold">Scoped to:</span>{' '}
                   {JSON.stringify(output.provenance.bound_params)}
                 </div>
               )}
@@ -552,24 +650,23 @@ export function GovernedSqlResultCard({
         {effectiveTab === 'provenance' && output.provenance && (
           <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
             <div className="space-y-1 rounded-lg border border-border bg-muted/20 p-3">
-              <p className="text-[11px] font-medium text-muted-foreground">Execution Isolation</p>
+              <p className="text-[11px] font-medium text-muted-foreground">Access</p>
               <p className="font-medium">
                 {output.provenance.execution_mode === 'b2b2b'
-                  ? `B2B2B End-Tenant (${output.provenance.end_tenant_id ?? 'scoped'})`
-                  : 'Internal Workspace Steward'}
+                  ? `Customer view (${output.provenance.end_tenant_id ?? 'scoped'})`
+                  : 'Full workspace access'}
               </p>
               <p className="font-mono text-[11px] text-muted-foreground">
-                Scoped tables: {output.provenance.scoped_tables?.join(', ') || 'none'}
+                Filtered tables: {output.provenance.scoped_tables?.join(', ') || 'none'}
               </p>
             </div>
             <div className="space-y-1 rounded-lg border border-border bg-muted/20 p-3">
-              <p className="text-[11px] font-medium text-muted-foreground">Ontology Grounding</p>
+              <p className="text-[11px] font-medium text-muted-foreground">Based on</p>
               <p className="text-[11px]">
-                Concepts:{' '}
-                {output.provenance.concepts_considered?.join(', ') || 'Inferred from graph'}
+                Concepts: {output.provenance.concepts_considered?.join(', ') || 'Not specified'}
               </p>
               <p className="text-[11px] text-muted-foreground">
-                Rules: {output.provenance.rules_applied?.join(', ') || 'Standard schema joins'}
+                Rules: {output.provenance.rules_applied?.join(', ') || 'None'}
               </p>
             </div>
           </div>
@@ -579,7 +676,7 @@ export function GovernedSqlResultCard({
   )
 }
 
-/** Tool 3 Generative UI: Golden SQL Examples Pill */
+/** Verified example questions the model found for this question. */
 export function GoldenExamplesCard({
   state,
   output,
@@ -593,7 +690,7 @@ export function GoldenExamplesCard({
     return (
       <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3.5 py-2 text-xs text-muted-foreground">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        <span>Loading certified Golden SQL examples…</span>
+        <span>Looking up verified example questions…</span>
       </div>
     )
   }
@@ -608,7 +705,7 @@ export function GoldenExamplesCard({
       >
         <div className="flex items-center gap-2">
           <BookOpen className="h-3.5 w-3.5 text-muted-foreground" />
-          <span className="font-medium">Golden SQL Reference ({items.length})</span>
+          <span className="font-medium">Verified examples ({items.length})</span>
         </div>
         {open ? (
           <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />

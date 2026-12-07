@@ -1545,7 +1545,7 @@ wheels = [
 ]
 
 [[package]]
-name = "ontosql-api"
+name = "meaningbase-api"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

@@ -268,7 +268,7 @@ function SecurityPage() {
               <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-[11px] leading-relaxed">
                 {`{
   "mcpServers": {
-    "ontosql": {
+    "meaningbase": {
       "command": "just",
       "args": ["mcp"],
       "env": {

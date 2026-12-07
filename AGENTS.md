@@ -1,6 +1,6 @@
-# OntoSQL — Agent Engineering Guidelines
+# meaningbase — Agent Engineering Guidelines
 
-OntoSQL is a multi-tenant semantic ontology and governed Text-to-SQL SaaS supporting **Internal Analytics** (WorkOS AuthKit) and **B2B2B Embedded / MCP** (scoped HS256 JWTs + fail-closed `sqlglot` CTE-Shadowing).
+meaningbase is a multi-tenant semantic ontology and governed Text-to-SQL SaaS supporting **Internal Analytics** (WorkOS AuthKit) and **B2B2B Embedded / MCP** (scoped HS256 JWTs + fail-closed `sqlglot` CTE-Shadowing).
 
 ## Repository Map & Verification Commands
 

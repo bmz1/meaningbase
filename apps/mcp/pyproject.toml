@@ -1,8 +1,9 @@
 [project]
-name = "ontosql-mcp"
+name = "meaningbase-mcp"
 version = "0.1.0"
-description = "Stateless Dual-Mode & White-Label B2B2B FastMCP Server for OntoSQL"
+description = "Stateless Dual-Mode & White-Label B2B2B FastMCP Server for meaningbase"
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = [
     "fastmcp>=2.0.0",
     "httpx>=0.28.1",

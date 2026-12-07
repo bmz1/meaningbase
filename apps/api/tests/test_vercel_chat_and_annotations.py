@@ -18,6 +18,7 @@ from app.llm.providers import LlmClient
 from app.main import app
 from app.sql_engine.chat_agent import ChatAgentDeps
 from app.sql_engine.demo_target import build_demo_ask_target
+from app.sql_engine.follow_up_capability import suggest_follow_ups
 from app.sql_engine.governed_sql_capability import execute_governed_sql, governed_sql_capability
 from app.sql_engine.ontology_capability import (
     describe_concept,
@@ -126,7 +127,8 @@ async def test_find_join_path_reports_missing_path_instead_of_guessing() -> None
     isolated = next((n for n in names if n not in linked), None)
     if isolated is None:
         pytest.skip("every sample concept is joined")
-    result = await find_join_path(ctx, isolated, next(iter(linked)))
+    target = next(n for n in sorted(linked) if n in names)
+    result = await find_join_path(ctx, isolated, target)
     assert result["joins"] == []
     assert "Do not guess" in result["note"]
 
@@ -324,3 +326,25 @@ def test_annotations_routes_forbid_b2b2b_end_tenant_mutations() -> None:
         },
     )
     assert rule_resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_suggest_follow_ups_dedupes_trims_and_caps() -> None:
+    ctx = _make_run_ctx(_make_deps(_make_principal("internal")))
+    result = await suggest_follow_ups(
+        ctx,
+        [
+            "  Survival   rate by sex? ",
+            "survival rate BY SEX?",
+            "",
+            "Average fare by class?",
+            "x" * 500,
+            "One too many?",
+        ],
+    )
+    assert result["questions"] == [
+        "Survival rate by sex?",
+        "Average fare by class?",
+        "x" * 120,
+    ]
+

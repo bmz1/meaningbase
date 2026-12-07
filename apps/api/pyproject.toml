@@ -1,8 +1,9 @@
 [project]
-name = "ontosql-api"
+name = "meaningbase-api"
 version = "0.1.0"
 description = "Ontology-driven Text-to-SQL SaaS backend (Internal + B2B2B)"
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = [
     "alembic>=1.14.0",
     "asyncpg>=0.30.0",

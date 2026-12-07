@@ -91,7 +91,12 @@ async def update_provider_settings(
         raise HTTPException(status_code=422, detail="Choose a provider and enter its model ID.")
     if req.provider and not build_llm_provider(req.provider).is_configured:
         raise HTTPException(
-            status_code=422, detail="Set the provider's API key on the server first."
+            status_code=422,
+            detail=(
+                "Set OPENAI_COMPATIBLE_BASE_URL on the server first."
+                if req.provider == "openai_compatible"
+                else "Set the provider's API key on the server first."
+            ),
         )
 
     model = f"{req.provider}:{req.model}" if req.provider and req.model else None

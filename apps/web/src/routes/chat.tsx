@@ -34,7 +34,7 @@ function ChatPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 px-5 py-8 lg:px-8">
-      <h1 className="text-2xl font-semibold">{sample ? 'Sample airline data' : 'Ask'}</h1>
+      <h1 className="text-2xl">{sample ? 'Sample airline data' : 'Ask'}</h1>
       {sample ? (
         <OntologyChat mode="internal" sourceLabel="Sample airline data" />
       ) : (
