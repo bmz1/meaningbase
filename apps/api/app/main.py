@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from app.api.annotations_routes import annotations_router
 from app.api.ask_routes import ask_router
 from app.api.chat_routes import chat_router
+from app.api.customer_preview_routes import customer_preview_router
+from app.api.customer_setup_routes import customer_setup_router
 from app.api.evals_routes import evals_router
 from app.api.ontology_crud_routes import ontology_crud_router
 from app.api.routes import router
@@ -88,3 +90,5 @@ app.include_router(ask_router)
 app.include_router(chat_router)
 app.include_router(annotations_router)
 app.include_router(evals_router)
+app.include_router(customer_preview_router)
+app.include_router(customer_setup_router)

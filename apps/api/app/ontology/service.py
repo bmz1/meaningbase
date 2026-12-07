@@ -27,6 +27,7 @@ from app.db.models import (
     BusinessRule,
     Concept,
     DataSource,
+    GoldenQuery,
     OntologyVersion,
     PhysicalColumn,
     PhysicalTable,
@@ -56,6 +57,7 @@ __all__ = [
     "build_connector",
     "build_ossie_yaml_from_version",
     "build_tenant_policy_spec",
+    "clone_ontology_version",
     "create_data_source",
     "ensure_workspace",
     "import_ossie_yaml_for_source",
@@ -536,6 +538,203 @@ async def import_ossie_yaml_for_source(
         },
     )
     return await persist_ontology_draft(db, source, draft)
+
+
+async def clone_ontology_version(
+    db: AsyncSession,
+    source_version: OntologyVersion,
+) -> tuple[OntologyVersion, dict[str, int]]:
+    """Fork an existing ontology version into a new editable draft preserving all edits & examples."""
+    max_num = await db.scalar(
+        select(func.coalesce(func.max(OntologyVersion.version_num), 0)).where(
+            OntologyVersion.data_source_id == source_version.data_source_id,
+            OntologyVersion.workspace_id == source_version.workspace_id,
+        )
+    )
+    new_version = OntologyVersion(
+        id=uuid4(),
+        workspace_id=source_version.workspace_id,
+        data_source_id=source_version.data_source_id,
+        version_num=int(max_num or 0) + 1,
+        status="draft",
+        embedding_model=source_version.embedding_model,
+        embedding_dim=source_version.embedding_dim,
+    )
+    db.add(new_version)
+    await db.flush()
+
+    concepts = list(
+        (await db.scalars(select(Concept).where(Concept.version_id == source_version.id))).all()
+    )
+    terms = list(
+        (await db.scalars(select(Term).where(Term.version_id == source_version.id))).all()
+    )
+    attrs = list(
+        (
+            await db.scalars(
+                select(SqlAttribute).where(SqlAttribute.version_id == source_version.id)
+            )
+        ).all()
+    )
+    rules = list(
+        (
+            await db.scalars(
+                select(BusinessRule).where(BusinessRule.version_id == source_version.id)
+            )
+        ).all()
+    )
+    rels = list(
+        (
+            await db.scalars(
+                select(Relationship).where(Relationship.version_id == source_version.id)
+            )
+        ).all()
+    )
+    golden_queries = list(
+        (
+            await db.scalars(
+                select(GoldenQuery).where(GoldenQuery.version_id == source_version.id)
+            )
+        ).all()
+    )
+
+    concept_map: dict[UUID, UUID] = {}
+    cloned_concepts: list[tuple[Concept, UUID | None]] = []
+    for c in concepts:
+        new_id = uuid4()
+        concept_map[c.id] = new_id
+        clone = Concept(
+            id=new_id,
+            workspace_id=c.workspace_id,
+            version_id=new_version.id,
+            name=c.name,
+            description=c.description,
+            parent_concept_id=None,
+            subtype_filter_sql=c.subtype_filter_sql,
+            primary_table_id=c.primary_table_id,
+            audience=c.audience,
+            status=c.status,
+            embedding=c.embedding,
+        )
+        db.add(clone)
+        cloned_concepts.append((clone, c.parent_concept_id))
+    await db.flush()
+
+    for clone, old_parent_id in cloned_concepts:
+        if old_parent_id is not None:
+            clone.parent_concept_id = concept_map.get(old_parent_id)
+
+    attr_map: dict[UUID, UUID] = {}
+    for a in attrs:
+        new_id = uuid4()
+        attr_map[a.id] = new_id
+        db.add(
+            SqlAttribute(
+                id=new_id,
+                workspace_id=a.workspace_id,
+                version_id=new_version.id,
+                concept_id=concept_map.get(a.concept_id) if a.concept_id else None,
+                name=a.name,
+                description=a.description,
+                sql_expression=a.sql_expression,
+                aggregation_type=a.aggregation_type,
+                dialect=a.dialect,
+                audience=a.audience,
+                status=a.status,
+                embedding=a.embedding,
+            )
+        )
+
+    rule_map: dict[UUID, UUID] = {}
+    for r in rules:
+        new_id = uuid4()
+        rule_map[r.id] = new_id
+        db.add(
+            BusinessRule(
+                id=new_id,
+                workspace_id=r.workspace_id,
+                version_id=new_version.id,
+                name=r.name,
+                description=r.description,
+                sql_predicate=r.sql_predicate,
+                applies_to_concept_ids=[
+                    concept_map[cid] for cid in r.applies_to_concept_ids if cid in concept_map
+                ],
+                audience=r.audience,
+                status=r.status,
+                embedding=r.embedding,
+            )
+        )
+
+    all_target_ids = {**concept_map, **attr_map, **rule_map}
+    for t in terms:
+        db.add(
+            Term(
+                id=uuid4(),
+                workspace_id=t.workspace_id,
+                version_id=new_version.id,
+                term=t.term,
+                synonyms=list(t.synonyms),
+                target_type=t.target_type,
+                target_id=all_target_ids.get(t.target_id, t.target_id),
+                audience=t.audience,
+                status=t.status,
+                embedding=t.embedding,
+            )
+        )
+
+    cloned_rels = 0
+    for rel in rels:
+        new_from = concept_map.get(rel.from_concept_id)
+        new_to = concept_map.get(rel.to_concept_id)
+        if new_from is None or new_to is None:
+            continue
+        cloned_rels += 1
+        db.add(
+            Relationship(
+                id=uuid4(),
+                workspace_id=rel.workspace_id,
+                version_id=new_version.id,
+                from_concept_id=new_from,
+                to_concept_id=new_to,
+                relation_name=rel.relation_name,
+                join_sql=rel.join_sql,
+                cardinality=rel.cardinality,
+                audience=rel.audience,
+                status=rel.status,
+            )
+        )
+
+    for gq in golden_queries:
+        db.add(
+            GoldenQuery(
+                id=uuid4(),
+                workspace_id=gq.workspace_id,
+                version_id=new_version.id,
+                execution_mode=gq.execution_mode,
+                question=gq.question,
+                certified_sql=gq.certified_sql,
+                dialect=gq.dialect,
+                expected_concepts=[
+                    concept_map[cid] for cid in gq.expected_concepts if cid in concept_map
+                ],
+                embedding=gq.embedding,
+            )
+        )
+
+    await db.flush()
+    await index_ontology_version(db, new_version.id)
+    await db.commit()
+    await set_workspace_rls_context(db, source_version.workspace_id)
+    await db.refresh(new_version)
+    return new_version, {
+        "concepts": len(concepts),
+        "terms": len(terms),
+        "sql_attributes": len(attrs),
+        "business_rules": len(rules),
+        "relationships": cloned_rels,
+        "golden_queries": len(golden_queries),
+    }
 
 
 async def publish_ontology_version(

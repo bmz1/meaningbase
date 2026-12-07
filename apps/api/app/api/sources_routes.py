@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 from uuid import UUID
@@ -17,6 +18,7 @@ from pydantic_ai.exceptions import ModelRequestTimeout, ModelTimeoutError
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.auth.crypto import encrypt_secret
 from app.auth.security import CurrentPrincipal, InternalPrincipal
 from app.config import get_settings
 from app.connectors.postgres import PostgresConnector
@@ -45,6 +47,7 @@ from app.ontology.service import (
     publish_ontology_version,
     run_auto_draft_pipeline,
 )
+from app.sql_engine.cache import semantic_cache
 from app.sql_engine.guard import TenantPolicySpec
 from app.types import Dialect
 
@@ -52,6 +55,7 @@ __all__ = [
     "AutoDraftRequest",
     "CreateSourceRequest",
     "ImportOssieRequest",
+    "UpdateSourceRequest",
     "UpdateTenantPolicyRequest",
     "sources_router",
 ]
@@ -239,6 +243,59 @@ async def register_source(
         "dialect": source.dialect,
         "created_at": source.created_at.isoformat(),
     }
+
+
+class UpdateSourceRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    dsn: str | None = None
+    clickhouse_config: dict[str, Any] | None = None
+    schemas: list[str] | None = None
+
+
+@sources_router.patch("/v1/sources/{source_id}")
+async def update_source(
+    source_id: UUID,
+    req: UpdateSourceRequest,
+    principal: InternalPrincipal,
+    db: DbSession,
+) -> dict[str, Any]:
+    await set_workspace_rls_context(db, principal.workspace_id)
+    source = await db.get(DataSource, source_id)
+    if not source or source.workspace_id != principal.workspace_id:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+    if req.name is not None:
+        source.name = req.name
+    if req.schemas is not None:
+        opts = dict(source.connection_opts_json or {})
+        opts["schemas"] = req.schemas
+        source.connection_opts_json = opts
+    if req.dsn is not None and source.dialect == "postgres":
+        source.encrypted_dsn = encrypt_secret(req.dsn)
+    elif req.clickhouse_config is not None and source.dialect == "clickhouse":
+        source.encrypted_dsn = encrypt_secret(json.dumps(req.clickhouse_config))
+    await db.commit()
+    await semantic_cache.invalidate_workspace(principal.workspace_id)
+    return {
+        "id": str(source.id),
+        "name": source.name,
+        "dialect": source.dialect,
+        "created_at": source.created_at.isoformat(),
+    }
+
+
+@sources_router.delete("/v1/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_source(
+    source_id: UUID,
+    principal: InternalPrincipal,
+    db: DbSession,
+) -> None:
+    await set_workspace_rls_context(db, principal.workspace_id)
+    source = await db.get(DataSource, source_id)
+    if not source or source.workspace_id != principal.workspace_id:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+    await db.delete(source)
+    await db.commit()
+    await semantic_cache.invalidate_workspace(principal.workspace_id)
 
 
 @sources_router.post("/v1/sources/{source_id}/profile")
@@ -458,14 +515,25 @@ async def get_ontology_version(
             for c in concepts
         ],
         "terms": [
-            {"id": str(t.id), "term": t.term, "synonyms": t.synonyms, "status": t.status}
+            {
+                "id": str(t.id),
+                "term": t.term,
+                "synonyms": t.synonyms,
+                "target_type": t.target_type,
+                "target_id": str(t.target_id),
+                "audience": t.audience,
+                "status": t.status,
+            }
             for t in terms
         ],
         "sql_attributes": [
             {
                 "id": str(a.id),
+                "concept_id": str(a.concept_id) if a.concept_id else None,
                 "name": a.name,
+                "description": a.description,
                 "sql_expression": a.sql_expression,
+                "aggregation_type": a.aggregation_type,
                 "dialect": a.dialect,
                 "audience": a.audience,
                 "status": a.status,
@@ -492,6 +560,7 @@ async def get_ontology_version(
                 "relation_name": rel.relation_name,
                 "join_sql": rel.join_sql,
                 "cardinality": rel.cardinality,
+                "audience": rel.audience,
                 "status": rel.status,
             }
             for rel in rels

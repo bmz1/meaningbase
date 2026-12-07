@@ -1,12 +1,15 @@
 """Workspace model provider settings. Credentials stay in server configuration."""
 
 from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, StringConstraints
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import select
 
-from app.auth.security import InternalPrincipal
+from app.auth.security import InternalPrincipal, generate_workspace_api_key
 from app.config import get_settings
+from app.db.models import WorkspaceApiKey
 from app.db.session import DbSession, set_workspace_rls_context
 from app.llm.decisions import DecisionEngine, DecisionProviderName, build_decision_provider
 from app.llm.openrouter_catalog import OpenRouterModel, OpenRouterModelKind, list_openrouter_models
@@ -148,3 +151,92 @@ async def _save_model_preference(
     await db.commit()
     await semantic_cache.invalidate_workspace(principal.workspace_id)
     return await read_provider_settings(principal, db)
+
+
+class WorkspaceApiKeySummary(BaseModel):
+    id: str
+    name: str
+    key_prefix: str
+    is_active: bool
+    created_at: str
+
+
+class CreateApiKeyRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+
+
+class CreatedWorkspaceApiKey(WorkspaceApiKeySummary):
+    api_key: str
+
+
+@settings_router.get("/v1/settings/api-keys", response_model=list[WorkspaceApiKeySummary])
+async def list_workspace_api_keys(
+    principal: InternalPrincipal, db: DbSession
+) -> list[WorkspaceApiKeySummary]:
+    """List server API keys for this workspace (plaintext secrets are never returned again)."""
+    await set_workspace_rls_context(db, principal.workspace_id)
+    rows = list(
+        (
+            await db.scalars(
+                select(WorkspaceApiKey)
+                .where(WorkspaceApiKey.workspace_id == principal.workspace_id)
+                .order_by(WorkspaceApiKey.created_at.desc())
+            )
+        ).all()
+    )
+    return [
+        WorkspaceApiKeySummary(
+            id=str(row.id),
+            name=row.name,
+            key_prefix=row.key_prefix,
+            is_active=row.is_active,
+            created_at=row.created_at.isoformat(),
+        )
+        for row in rows
+    ]
+
+
+@settings_router.post(
+    "/v1/settings/api-keys",
+    response_model=CreatedWorkspaceApiKey,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_workspace_api_key(
+    req: CreateApiKeyRequest, principal: InternalPrincipal, db: DbSession
+) -> CreatedWorkspaceApiKey:
+    """Create a workspace server API key (`mb_live_...`) for minting customer embed tokens."""
+    await set_workspace_rls_context(db, principal.workspace_id)
+    await ensure_workspace(db, principal.workspace_id)
+    plaintext, prefix, key_hash = generate_workspace_api_key()
+    row = WorkspaceApiKey(
+        id=uuid4(),
+        workspace_id=principal.workspace_id,
+        name=req.name.strip(),
+        key_prefix=prefix,
+        key_hash=key_hash,
+        is_active=True,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return CreatedWorkspaceApiKey(
+        id=str(row.id),
+        name=row.name,
+        key_prefix=row.key_prefix,
+        is_active=row.is_active,
+        created_at=row.created_at.isoformat(),
+        api_key=plaintext,
+    )
+
+
+@settings_router.delete("/v1/settings/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_workspace_api_key(
+    key_id: UUID, principal: InternalPrincipal, db: DbSession
+) -> None:
+    """Permanently delete a workspace server API key."""
+    await set_workspace_rls_context(db, principal.workspace_id)
+    row = await db.get(WorkspaceApiKey, key_id)
+    if not row or row.workspace_id != principal.workspace_id:
+        raise HTTPException(status_code=404, detail="API key not found.")
+    await db.delete(row)
+    await db.commit()

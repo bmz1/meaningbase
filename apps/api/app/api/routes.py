@@ -1,8 +1,9 @@
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 
 from app.api.ask_targets import resolve_version_target
 from app.auth.security import (
@@ -12,9 +13,17 @@ from app.auth.security import (
     InternalPrincipal,
     Principal,
     mint_embed_token,
+    require_channel,
 )
 from app.config import get_settings
-from app.db.session import DbSession
+from app.db.models import (
+    Concept,
+    DataSource,
+    GoldenQuery,
+    OntologyVersion,
+    TenantIsolationPolicy,
+)
+from app.db.session import DbSession, set_workspace_rls_context
 from app.ontology.demo_airline import get_demo_airline_ontology, get_demo_airline_policy
 from app.sql_engine.guard import (
     Dialect,
@@ -25,7 +34,13 @@ from app.sql_engine.guard import (
 )
 from app.types import DemoOntologyPayload, ExecutionMode
 
-__all__ = ["GuardPreviewRequest", "HealthResponse", "get_demo_airline_policy", "router"]
+__all__ = [
+    "EmbedContextResponse",
+    "GuardPreviewRequest",
+    "HealthResponse",
+    "get_demo_airline_policy",
+    "router",
+]
 
 router = APIRouter()
 
@@ -68,6 +83,19 @@ async def whoami(principal: CurrentPrincipal) -> Principal:
     return principal
 
 
+class EmbedContextResponse(BaseModel):
+    """B2B2B-safe bootstrap metadata for the frameless `/embed` surface."""
+
+    end_tenant_id: str
+    end_user_id: str | None = None
+    version_id: str | None = None
+    version_num: int | None = None
+    source_name: str
+    dialect: Dialect | None = None
+    starter_questions: list[str] = Field(default_factory=list)
+    concepts_count: int = 0
+
+
 @router.post("/v1/embed/tokens", response_model=EmbedTokenResponse)
 async def create_embed_token(
     req: EmbedTokenRequest,
@@ -75,6 +103,108 @@ async def create_embed_token(
 ) -> EmbedTokenResponse:
     """Server-to-server endpoint for B2B workspaces to mint scoped B2B2B End-Tenant JWTs."""
     return mint_embed_token(workspace_id=principal.workspace_id, req=req)
+
+
+@router.get("/v1/embed/context", response_model=EmbedContextResponse)
+async def get_embed_context(
+    principal: CurrentPrincipal,
+    db: DbSession,
+    version_id: Annotated[UUID | None, Query()] = None,
+) -> EmbedContextResponse:
+    """Return strictly tenant-safe metadata & verified B2B2B starter questions for `/embed`."""
+    if principal.execution_mode != "b2b2b" or not principal.end_tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A scoped customer embed token is required.",
+        )
+    require_channel(principal, "embed_ui")
+
+    if version_id is None:
+        demo = get_demo_airline_ontology(
+            execution_mode="b2b2b", end_tenant_id=principal.end_tenant_id
+        )
+        return EmbedContextResponse(
+            end_tenant_id=principal.end_tenant_id,
+            end_user_id=principal.end_user_id,
+            version_id=None,
+            version_num=None,
+            source_name="Sample Airline Data",
+            dialect="postgres",
+            starter_questions=[
+                "What are our average flight delay minutes by delay reason?",
+                "Compare our total bookings count and average fare by cabin class",
+                "Which of our first class bookings have at-risk connections?",
+            ],
+            concepts_count=len(demo["concepts"]),
+        )
+
+    await set_workspace_rls_context(db, principal.workspace_id)
+    version = await db.get(OntologyVersion, version_id)
+    if (
+        version is None
+        or version.workspace_id != principal.workspace_id
+        or version.status != "published"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Published ontology version not found.",
+        )
+
+    source = await db.get(DataSource, version.data_source_id)
+    if source is None or source.workspace_id != principal.workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Data source not found.",
+        )
+
+    policy_row = await db.scalar(
+        select(TenantIsolationPolicy).where(
+            TenantIsolationPolicy.data_source_id == source.id,
+            TenantIsolationPolicy.workspace_id == principal.workspace_id,
+        )
+    )
+    if policy_row is None or not policy_row.b2b2b_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Customer access is not enabled for this data source.",
+        )
+
+    starter_rows = (
+        await db.scalars(
+            select(GoldenQuery.question)
+            .where(
+                GoldenQuery.version_id == version.id,
+                GoldenQuery.workspace_id == principal.workspace_id,
+                GoldenQuery.execution_mode == "b2b2b",
+            )
+            .limit(6)
+        )
+    ).all()
+
+    concepts_count = (
+        await db.scalar(
+            select(func.count())
+            .select_from(Concept)
+            .where(
+                Concept.version_id == version.id,
+                Concept.workspace_id == principal.workspace_id,
+                Concept.audience == "b2b2b_exposed",
+            )
+        )
+        or 0
+    )
+
+    dialect: Dialect = "clickhouse" if source.dialect == "clickhouse" else "postgres"
+    return EmbedContextResponse(
+        end_tenant_id=principal.end_tenant_id,
+        end_user_id=principal.end_user_id,
+        version_id=str(version.id),
+        version_num=version.version_num,
+        source_name=source.name,
+        dialect=dialect,
+        starter_questions=list(starter_rows),
+        concepts_count=int(concepts_count),
+    )
 
 
 @router.post("/v1/guard/preview", response_model=GuardedSqlResult)

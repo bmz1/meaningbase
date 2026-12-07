@@ -2,32 +2,61 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.api.ask_targets import build_ask_plan
-from app.auth.security import CurrentPrincipal
+from app.auth.security import CurrentPrincipal, InternalPrincipal, require_channel
 from app.db.models import AnswerFeedback, OntologyVersion
 from app.db.session import AsyncSessionLocal, DbSession, set_workspace_rls_context
 from app.llm.decisions import DecisionEngine
 from app.llm.embeddings import EmbeddingClient
 from app.llm.registry import build_pydantic_model
 from app.ontology.service import ensure_workspace
+from app.sql_engine.cache import semantic_cache
 from app.sql_engine.chat_agent import ChatAgentDeps, chat_agent
 from app.sql_engine.ontology_search import (
     InMemoryOntologySearch,
     OntologySearch,
     VersionOntologySearch,
 )
+from app.sql_engine.provenance import make_session_provenance_recorder
 
 __all__ = ["chat_router"]
 
 chat_router = APIRouter(tags=["vercel-ai-chat"])
+
+
+def _extract_last_user_question(payload: Any) -> str | None:
+    """Pull the latest user message text from a Vercel AI SDK v7 chat request payload."""
+    if not isinstance(payload, dict):
+        return None
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return None
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        parts = msg.get("parts")
+        if isinstance(parts, list):
+            texts = [
+                p.get("text", "").strip()
+                for p in parts
+                if isinstance(p, dict) and p.get("type") == "text" and isinstance(p.get("text"), str)
+            ]
+            joined = " ".join(t for t in texts if t).strip()
+            if joined:
+                return joined[:2000]
+        content = msg.get("content")
+        if isinstance(content, str) and content.strip():
+            return content.strip()[:2000]
+    return None
 
 
 @chat_router.post("/v1/chat/vercel")
@@ -39,10 +68,17 @@ async def vercel_ai_chat(
     x_ontology_version: Annotated[UUID | None, Header()] = None,
 ) -> Response:
     """Multi-turn chat bound to a published model (`X-Ontology-Version`) or the bundled sample."""
+    require_channel(principal, "embed_ui")
+    latest_question: str | None = None
+    try:
+        latest_question = _extract_last_user_question(await request.json())
+    except ValueError:
+        latest_question = None
+
     plan = await build_ask_plan(
         db,
         principal,
-        question=None,
+        question=latest_question,
         version_id=x_ontology_version,
         sample=False,
         dialect=None,
@@ -79,6 +115,12 @@ async def vercel_ai_chat(
         source_label=plan.source_label,
         fixed_dialect=plan.dialect if plan.version_id is not None else None,
         execute_query=True,
+        version_id=plan.version_id,
+        cache_client=semantic_cache,
+        use_cache=True,
+        provenance_recorder=make_session_provenance_recorder(principal),
+        channel="embed_ui" if principal.execution_mode == "b2b2b" else "studio",
+        user_question=latest_question,
     )
     return await VercelAIAdapter.dispatch_request(
         request,
@@ -115,6 +157,7 @@ async def record_answer_feedback(
 
     values = {
         "rating": body.rating,
+        "status": "open",
         "question": body.question,
         "sql": body.sql,
         "comment": body.comment,
@@ -142,3 +185,96 @@ async def record_answer_feedback(
     await db.execute(stmt)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class FeedbackItem(BaseModel):
+    id: str
+    version_id: str | None
+    message_id: str
+    execution_mode: str
+    end_tenant_id: str | None
+    rating: Literal["up", "down"]
+    status: Literal["open", "resolved"]
+    question: str
+    sql: str | None
+    comment: str | None
+    created_at: str
+
+
+class PatchFeedbackRequest(BaseModel):
+    status: Literal["open", "resolved"]
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+@chat_router.get("/v1/feedback", response_model=list[FeedbackItem])
+async def list_answer_feedback(
+    principal: InternalPrincipal,
+    db: DbSession,
+    source_id: UUID | None = None,
+    feedback_status: Annotated[Literal["open", "resolved"] | None, Query(alias="status")] = None,
+    rating: Literal["up", "down"] | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[FeedbackItem]:
+    """List rated chat answers for steward review and promotion to verified examples."""
+    await set_workspace_rls_context(db, principal.workspace_id)
+    stmt = select(AnswerFeedback).where(AnswerFeedback.workspace_id == principal.workspace_id)
+    if source_id is not None:
+        versions = select(OntologyVersion.id).where(
+            OntologyVersion.data_source_id == source_id,
+            OntologyVersion.workspace_id == principal.workspace_id,
+        )
+        stmt = stmt.where(AnswerFeedback.version_id.in_(versions))
+    if feedback_status is not None:
+        stmt = stmt.where(AnswerFeedback.status == feedback_status)
+    if rating is not None:
+        stmt = stmt.where(AnswerFeedback.rating == rating)
+    stmt = stmt.order_by(AnswerFeedback.updated_at.desc()).limit(limit)
+    rows = list((await db.scalars(stmt)).all())
+    return [
+        FeedbackItem(
+            id=str(row.id),
+            version_id=str(row.version_id) if row.version_id else None,
+            message_id=row.message_id,
+            execution_mode=row.execution_mode,
+            end_tenant_id=row.end_tenant_id,
+            rating="down" if row.rating == "down" else "up",
+            status="resolved" if row.status == "resolved" else "open",
+            question=row.question,
+            sql=row.sql,
+            comment=row.comment,
+            created_at=row.created_at.isoformat(),
+        )
+        for row in rows
+    ]
+
+
+@chat_router.patch("/v1/feedback/{feedback_id}", response_model=FeedbackItem)
+async def update_answer_feedback_status(
+    feedback_id: UUID,
+    body: PatchFeedbackRequest,
+    principal: InternalPrincipal,
+    db: DbSession,
+) -> FeedbackItem:
+    """Resolve or reopen a rated answer in the steward triage inbox."""
+    await set_workspace_rls_context(db, principal.workspace_id)
+    row = await db.get(AnswerFeedback, feedback_id)
+    if not row or row.workspace_id != principal.workspace_id:
+        raise HTTPException(status_code=404, detail="Feedback entry not found.")
+    row.status = body.status
+    if body.comment is not None:
+        row.comment = body.comment
+    await db.commit()
+    await db.refresh(row)
+    return FeedbackItem(
+        id=str(row.id),
+        version_id=str(row.version_id) if row.version_id else None,
+        message_id=row.message_id,
+        execution_mode=row.execution_mode,
+        end_tenant_id=row.end_tenant_id,
+        rating="down" if row.rating == "down" else "up",
+        status="resolved" if row.status == "resolved" else "open",
+        question=row.question,
+        sql=row.sql,
+        comment=row.comment,
+        created_at=row.created_at.isoformat(),
+    )

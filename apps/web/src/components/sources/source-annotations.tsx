@@ -21,6 +21,17 @@ import {
   updateTableAnnotationFn,
 } from '~/server/api'
 
+const AUDIENCE_LABEL: Record<string, string> = {
+  b2b2b_exposed: 'Customers and your team',
+  internal_only: 'Your team only',
+}
+
+const ISOLATION_LABEL: Record<string, string> = {
+  direct: 'Filtered by customer column',
+  inherited: 'Filtered through a parent table',
+  shared_reference: 'Same for every customer',
+  blocked: 'Hidden from customers',
+}
 export function SourceAnnotations({
   activeSource,
   initialTab = 'rules',
@@ -169,7 +180,7 @@ export function SourceAnnotations({
         setGqSql('')
         setFeedback({
           kind: 'success',
-          text: 'Saved Saved questions example to ontology knowledge base.',
+          text: 'Verified example saved to this draft.',
         })
         await loadSourceData(activeSource.id)
         onChange()
@@ -287,10 +298,11 @@ export function SourceAnnotations({
                   No tables profiled yet for {activeSource.name}
                 </p>
                 <Link
-                  to="/sources"
+                  to="/sources/$sourceId"
+                  params={{ sourceId: activeSource.id }}
                   className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted"
                 >
-                  Return to Step 1 and click Profile Schema
+                  Go to Overview to profile schema
                 </Link>
               </CardContent>
             </Card>
@@ -307,12 +319,10 @@ export function SourceAnnotations({
                         <CardTitle className="font-mono text-sm">
                           {tbl.schema_name}.{tbl.table_name}
                         </CardTitle>
-                        <Badge variant={tbl.audience === 'b2b2b_exposed' ? 'success' : 'danger'}>
-                          {tbl.audience}
+                        <Badge variant={tbl.audience === 'b2b2b_exposed' ? 'success' : 'outline'}>
+                          {AUDIENCE_LABEL[tbl.audience]}
                         </Badge>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          mode: {tbl.isolation_rule.mode}
-                        </Badge>
+                        <Badge variant="outline">{ISOLATION_LABEL[tbl.isolation_rule.mode]}</Badge>
                       </div>
                       <span className="text-xs text-muted-foreground">
                         {tbl.columns.length} columns
@@ -328,7 +338,7 @@ export function SourceAnnotations({
                       <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-muted/30 p-3 md:grid-cols-12">
                         <div className="space-y-1 md:col-span-3">
                           <label className="text-[11px] font-medium text-muted-foreground">
-                            Audience Scope
+                            Who can see it
                           </label>
                           <select
                             value={edit.audience}
@@ -343,14 +353,14 @@ export function SourceAnnotations({
                             }
                             className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs"
                           >
-                            <option value="b2b2b_exposed">b2b2b_exposed (Customer visible)</option>
-                            <option value="internal_only">internal_only (Stewards only)</option>
+                            <option value="b2b2b_exposed">{AUDIENCE_LABEL.b2b2b_exposed}</option>
+                            <option value="internal_only">{AUDIENCE_LABEL.internal_only}</option>
                           </select>
                         </div>
 
                         <div className="space-y-1 md:col-span-3">
                           <label className="text-[11px] font-medium text-muted-foreground">
-                            B2B2B Isolation Mode
+                            Customer rows
                           </label>
                           <select
                             value={edit.isolationMode}
@@ -369,22 +379,21 @@ export function SourceAnnotations({
                             }
                             className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs"
                           >
-                            <option value="direct">direct (Filter by tenant column)</option>
-                            <option value="inherited">inherited (Join to parent table)</option>
+                            <option value="direct">{ISOLATION_LABEL.direct}</option>
+                            <option value="inherited">{ISOLATION_LABEL.inherited}</option>
                             <option value="shared_reference">
-                              shared_reference (Public lookup)
+                              {ISOLATION_LABEL.shared_reference}
                             </option>
-                            <option value="blocked">blocked (Deny in B2B2B)</option>
+                            <option value="blocked">{ISOLATION_LABEL.blocked}</option>
                           </select>
                         </div>
 
                         {edit.isolationMode === 'direct' && (
                           <div className="space-y-1 md:col-span-4">
                             <label className="text-[11px] font-medium text-muted-foreground">
-                              Tenant Column
+                              Customer column
                             </label>
-                            <input
-                              type="text"
+                            <select
                               value={edit.tenantColumn}
                               onChange={(e) =>
                                 setTableEdits((prev) => ({
@@ -392,9 +401,15 @@ export function SourceAnnotations({
                                   [tbl.id]: { ...edit, tenantColumn: e.target.value },
                                 }))
                               }
-                              placeholder="e.g., airline_org_id"
                               className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-xs"
-                            />
+                            >
+                              <option value="">Choose a column…</option>
+                              {tbl.columns.map((col) => (
+                                <option key={col.column_name} value={col.column_name}>
+                                  {col.column_name}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         )}
 
@@ -402,7 +417,7 @@ export function SourceAnnotations({
                           <>
                             <div className="space-y-1 md:col-span-2">
                               <label className="text-[11px] font-medium text-muted-foreground">
-                                Parent Table
+                                Parent table
                               </label>
                               <input
                                 type="text"
@@ -419,7 +434,7 @@ export function SourceAnnotations({
                             </div>
                             <div className="space-y-1 md:col-span-2">
                               <label className="text-[11px] font-medium text-muted-foreground">
-                                Join ON
+                                Joined on
                               </label>
                               <input
                                 type="text"
@@ -441,8 +456,8 @@ export function SourceAnnotations({
                           edit.isolationMode === 'blocked') && (
                           <div className="flex items-end text-[11px] text-muted-foreground md:col-span-4">
                             {edit.isolationMode === 'blocked'
-                              ? 'Fail-closed: blocked for all B2B2B customer tokens.'
-                              : 'Read-only shared reference lookup table.'}
+                              ? 'Customers can never query this table.'
+                              : 'Every customer sees all rows. Use this for lookup tables.'}
                           </div>
                         )}
 
@@ -518,9 +533,9 @@ export function SourceAnnotations({
             <CardHeader>
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <CardTitle className="text-base">Add Saved questions Example</CardTitle>
+                  <CardTitle className="text-base">Add Verified Example</CardTitle>
                   <CardDescription className="text-xs">
-                    Teach the ontology exact SQL patterns for your highest-value questions.
+                    Teach the model exact SQL patterns for your highest-value questions.
                   </CardDescription>
                 </div>
               </div>
@@ -570,7 +585,7 @@ export function SourceAnnotations({
                   ) : (
                     <Plus className="h-4 w-4" />
                   )}
-                  Save Saved questions
+                  Save verified example
                 </Button>
               </form>
             </CardContent>
@@ -579,17 +594,17 @@ export function SourceAnnotations({
           <Card className="lg:col-span-7">
             <CardHeader>
               <CardTitle className="text-base">
-                Saved Saved questions ({goldenQueries.length})
+                Verified examples ({goldenQueries.length})
               </CardTitle>
               <CardDescription className="text-xs">
-                Retrieved as verified few-shot examples during ontology synthesis and Chat.
+                Retrieved as verified few-shot examples during synthesis and Chat.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {goldenQueries.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
-                  No Saved questions saved for this source yet. Add one on the left or click{' '}
-                  <span className="font-medium text-foreground">Sample</span>.
+                  No verified examples yet. Add one on the left or save an answer directly from Chat
+                  or Test questions.
                 </div>
               ) : (
                 goldenQueries.map((gq) => (
@@ -686,8 +701,8 @@ export function SourceAnnotations({
                     }
                     className="w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs"
                   >
-                    <option value="b2b2b_exposed">b2b2b_exposed</option>
-                    <option value="internal_only">internal_only</option>
+                    <option value="b2b2b_exposed">{AUDIENCE_LABEL.b2b2b_exposed}</option>
+                    <option value="internal_only">{AUDIENCE_LABEL.internal_only}</option>
                   </select>
                 </div>
                 <Button
@@ -724,8 +739,8 @@ export function SourceAnnotations({
             <CardContent className="space-y-3">
               {businessRules.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
-                  No custom business rules saved yet. Add one on the left or proceed to Step 3 to
-                  auto-draft rules with Gemini 4 Hydrogen.
+                  No custom business rules yet. Add one on the left or generate a draft to extract
+                  domain rules automatically.
                 </div>
               ) : (
                 businessRules.map((rule) => (
@@ -734,8 +749,10 @@ export function SourceAnnotations({
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-semibold">{rule.name}</span>
-                          <Badge variant={rule.audience === 'b2b2b_exposed' ? 'success' : 'danger'}>
-                            {rule.audience}
+                          <Badge
+                            variant={rule.audience === 'b2b2b_exposed' ? 'success' : 'outline'}
+                          >
+                            {AUDIENCE_LABEL[rule.audience]}
                           </Badge>
                         </div>
                         <p className="mt-1 text-xs text-muted-foreground">{rule.description}</p>

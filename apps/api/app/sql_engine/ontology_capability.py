@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
@@ -20,7 +21,9 @@ from app.auth.security import Principal
 from app.config import get_settings
 from app.llm.decisions import DecisionEngine
 from app.sql_engine.ask_target import AskTarget
+from app.sql_engine.cache import TwoTierSemanticCache
 from app.sql_engine.ontology_search import OntologySearch
+from app.sql_engine.provenance import ProvenanceRecorder
 from app.sql_engine.subgraph import build_adjacency, shortest_path
 from app.types import ConceptDetail, Dialect, RelationshipDetail
 
@@ -49,6 +52,12 @@ class OntologyDeps:
     source_label: str
     fixed_dialect: Dialect | None = None
     execute_query: bool = True
+    version_id: UUID | None = None
+    cache_client: TwoTierSemanticCache | None = None
+    use_cache: bool = True
+    provenance_recorder: ProvenanceRecorder | None = None
+    channel: str = "studio"
+    user_question: str | None = None
 
 
 EXPLORATION_INSTRUCTIONS = """You can explore the governed business model (the ontology) with tools.

@@ -1,9 +1,14 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { ArrowRight, Check, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { OntologyChat } from '~/components/chat/chat'
 import { VercelChat } from '~/components/chat/vercel-chat'
 import { CustomerAccess } from '~/components/sources/customer-access'
+import {
+  CustomerViewBanner,
+  ViewAsMenu,
+  useCustomerPreviewToken,
+} from '~/components/sources/customer-view'
+import { FeedbackTriage } from '~/components/sources/feedback-triage'
 import { ModelHealthBanner, useModelHealth } from '~/components/sources/model-health'
 import { SourceModel } from '~/components/sources/source-model'
 import { Badge } from '~/components/ui/badge'
@@ -11,9 +16,7 @@ import { Button } from '~/components/ui/button'
 import { useWorkspace } from '~/lib/workspace-context'
 import { cn } from '~/lib/utils'
 import {
-  type AskResponse,
   type DataSourceItem,
-  createGoldenQueryFn,
   listGoldenQueriesFn,
   profileSourceFn,
   publishVersionFn,
@@ -23,15 +26,20 @@ const views = ['overview', 'model', 'test', 'ask', 'customer'] as const
 type View = (typeof views)[number]
 
 export const Route = createFileRoute('/sources_/$sourceId')({
-  validateSearch: (search: { view?: View }) => ({
+  validateSearch: (search: { view?: View; as?: string }): { view?: View; as?: string } => ({
     view: search.view && views.includes(search.view) ? search.view : undefined,
+    // Customer to view as; the server mints its token, so only the id is in the URL.
+    as:
+      typeof search.as === 'string' && search.as.trim() && search.as.length <= 160
+        ? search.as
+        : undefined,
   }),
   component: SourcePage,
 })
 
 function SourcePage() {
   const { sourceId } = Route.useParams()
-  const { view = 'overview' } = Route.useSearch()
+  const { view = 'overview', as: viewAs } = Route.useSearch()
   const { sources, isLoading, refreshSources } = useWorkspace()
   const source = sources.find((item) => item.id === sourceId)
 
@@ -52,18 +60,36 @@ function SourcePage() {
       </div>
     )
 
-  return <SourceDashboard key={source.id} source={source} view={view} refresh={refreshSources} />
+  return (
+    <SourceDashboard
+      key={source.id}
+      source={source}
+      view={view}
+      viewAs={viewAs}
+      refresh={refreshSources}
+    />
+  )
 }
 
 function SourceDashboard({
   source,
   view,
+  viewAs,
   refresh,
 }: {
   source: DataSourceItem
   view: View
+  viewAs: string | undefined
   refresh: () => Promise<DataSourceItem[]>
 }) {
+  const navigate = Route.useNavigate()
+  const customerView = useCustomerPreviewToken(source.id, viewAs)
+  function setViewAs(customerId: string | undefined) {
+    // Viewing as a customer is about their answers, so it opens Ask.
+    void navigate({
+      search: { view: customerId ? 'ask' : view === 'overview' ? undefined : view, as: customerId },
+    })
+  }
   const [profiling, setProfiling] = useState(false)
   const [profileError, setProfileError] = useState('')
   const published = source.published_version
@@ -162,7 +188,32 @@ function SourceDashboard({
           </Badge>
           {published && <Badge variant="success">Published v{published.version_num}</Badge>}
           {draft && <Badge variant="warning">Draft v{draft.version_num}</Badge>}
+          {published && (
+            <div className="ml-auto">
+              <ViewAsMenu sourceId={source.id} current={viewAs} onSelect={setViewAs} />
+            </div>
+          )}
         </div>
+        {viewAs && (
+          <CustomerViewBanner
+            customerId={viewAs}
+            error={customerView.error}
+            onExit={() => setViewAs(undefined)}
+            action={
+              view !== 'ask' && !customerView.error ? (
+                <Button asChild size="sm">
+                  <Link
+                    to="/sources/$sourceId"
+                    params={{ sourceId: source.id }}
+                    search={{ view: 'ask', as: viewAs }}
+                  >
+                    Ask as {viewAs}
+                  </Link>
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
         {view !== 'ask' && (
           <nav aria-label="Data source" className="flex flex-wrap gap-1 border-b border-border">
             {tabs.map(({ value, label }) => (
@@ -281,7 +332,21 @@ function SourceDashboard({
       )}
       {view === 'ask' &&
         (published ? (
-          <SourceAsk key={published.id} source={source} version={published} conversational />
+          viewAs && !customerView.token ? (
+            <p className="text-sm text-muted-foreground">
+              {customerView.error ? '' : `Opening ${viewAs}'s view…`}
+            </p>
+          ) : (
+            <SourceAsk
+              key={`${published.id}-${viewAs ?? 'team'}`}
+              source={source}
+              version={published}
+              allowSaveExample={!viewAs}
+              customer={
+                viewAs && customerView.token ? { id: viewAs, token: customerView.token } : undefined
+              }
+            />
+          )
         ) : (
           <p className="rounded-lg border p-5 text-sm">
             Publish a business model for {source.name} to start asking questions.
@@ -297,13 +362,17 @@ function SourceAsk({
   source,
   version,
   onAnswered,
-  conversational = false,
+  customer,
+  allowSaveExample = false,
+  className,
 }: {
   source: DataSourceItem
   version: Version
-  onAnswered?: (response: AskResponse) => void
-  /** Multi-turn agent chat; single-question mode is kept for testing drafts and saving examples. */
-  conversational?: boolean
+  /** Answer as this customer, using a server-minted preview token. */
+  customer?: { id: string; token: string }
+  onAnswered?: (summary: { question: string; sql: string }) => void
+  allowSaveExample?: boolean
+  className?: string
 }) {
   const [starters, setStarters] = useState<string[]>([])
   useEffect(() => {
@@ -315,7 +384,10 @@ function SourceAsk({
             examples
               .filter(
                 (example) =>
-                  example.version_id === version.id && example.execution_mode === 'internal',
+                  example.version_id === version.id &&
+                  (customer
+                    ? example.execution_mode === 'b2b2b'
+                    : example.execution_mode === 'internal'),
               )
               .map((example) => example.question)
               .slice(0, 3),
@@ -325,27 +397,22 @@ function SourceAsk({
     return () => {
       current = false
     }
-  }, [source.id, version.id])
+  }, [customer, source.id, version.id])
 
   const sourceLabel = `${source.name} · ${version.status === 'published' ? 'Published' : 'Draft'} v${version.version_num}`
 
-  if (conversational)
-    return (
-      <VercelChat
-        versionId={version.id}
-        sourceLabel={sourceLabel}
-        starterQuestions={starters}
-        className="h-[75dvh] min-h-[420px] md:h-auto md:min-h-0 md:flex-1"
-      />
-    )
-
   return (
-    <OntologyChat
-      mode="internal"
+    <VercelChat
+      sourceId={source.id}
+      dialect={source.dialect}
       versionId={version.id}
+      embedToken={customer?.token}
+      tenant={customer?.id}
+      sourceLabel={customer ? `${sourceLabel} · as ${customer.id}` : sourceLabel}
       starterQuestions={starters}
-      sourceLabel={sourceLabel}
+      allowSaveExample={allowSaveExample && !customer}
       onAnswered={onAnswered}
+      className={className ?? 'h-[75dvh] min-h-[420px] md:h-auto md:min-h-0 md:flex-1'}
     />
   )
 }
@@ -357,9 +424,7 @@ function TestQuestions({
   source: DataSourceItem
   refresh: () => Promise<DataSourceItem[]>
 }) {
-  const [tested, setTested] = useState<AskResponse | null>(null)
-  const [savingExample, setSavingExample] = useState(false)
-  const [savedExample, setSavedExample] = useState<string | null>(null)
+  const [tested, setTested] = useState<{ question: string; sql: string } | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [error, setError] = useState('')
   const draft = source.latest_version?.status === 'draft' ? source.latest_version : null
@@ -368,20 +433,41 @@ function TestQuestions({
 
   if (!draft)
     return (
-      <section className="space-y-3 rounded-xl border border-border p-5">
-        <h2 className="font-semibold">
-          {source.published_version ? 'Model published' : 'Create a draft first'}
-        </h2>
-        <Button asChild variant="outline">
-          <Link
-            to="/sources/$sourceId"
-            params={{ sourceId: source.id }}
-            search={{ view: source.published_version ? 'ask' : 'model' }}
-          >
-            {source.published_version ? 'Ask questions' : 'Build model'}
-          </Link>
-        </Button>
-      </section>
+      <div className="space-y-6">
+        <section className="space-y-3 rounded-xl border border-border p-5">
+          <h2 className="font-semibold">
+            {source.published_version ? 'Model published' : 'Create a draft first'}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {source.published_version
+              ? 'Your latest model is published. Open Ask to query it, or clone a new draft in Business model to iterate.'
+              : 'Generate a draft in Business model before running test questions.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline">
+              <Link
+                to="/sources/$sourceId"
+                params={{ sourceId: source.id }}
+                search={{ view: source.published_version ? 'ask' : 'model' }}
+              >
+                {source.published_version ? 'Ask questions' : 'Build model'}
+              </Link>
+            </Button>
+            {source.published_version && (
+              <Button asChild variant="outline">
+                <Link
+                  to="/sources/$sourceId"
+                  params={{ sourceId: source.id }}
+                  search={{ view: 'model' }}
+                >
+                  Open Business model
+                </Link>
+              </Button>
+            )}
+          </div>
+        </section>
+        <FeedbackTriage source={source} draftVersionId={null} />
+      </div>
     )
 
   async function publish(versionId: string) {
@@ -398,56 +484,26 @@ function TestQuestions({
     }
   }
 
-  async function saveExample(answer: AskResponse, versionId: string) {
-    if (!answer.guarded_sql) return
-    setSavingExample(true)
-    setError('')
-    try {
-      const result = await createGoldenQueryFn({
-        data: {
-          sourceId: source.id,
-          versionId,
-          question: answer.question,
-          certifiedSql: answer.guarded_sql,
-          dialect: source.dialect,
-          executionMode: 'internal',
-        },
-      })
-      if (result.ok) setSavedExample(answer.question)
-      else setError(result.error)
-    } catch {
-      setError('Could not save this example. Try again.')
-    } finally {
-      setSavingExample(false)
-    }
-  }
-
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="font-semibold">Test draft v{draft.version_num}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Run a question with a known answer and check the result before publishing.
+            Run questions using the real conversational analyst and save good answers as verified
+            examples before publishing.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {tested?.guarded_sql && (
-            <Button
-              variant="outline"
-              disabled={savingExample || publishing || savedExample === tested.question}
-              onClick={() => void saveExample(tested, draft.id)}
-            >
-              {savedExample === tested.question
-                ? 'Example saved'
-                : savingExample
-                  ? 'Saving example…'
-                  : 'Save as example'}
-            </Button>
-          )}
           <Button
-            disabled={!tested || publishing || savingExample || blocked}
-            title={blocked ? 'Fix the problems listed below before publishing.' : undefined}
+            disabled={!tested || publishing || blocked}
+            title={
+              blocked
+                ? 'Fix the problems listed below before publishing.'
+                : !tested
+                  ? 'Run at least one question before publishing.'
+                  : undefined
+            }
             onClick={() => void publish(draft.id)}
           >
             {publishing ? 'Publishing…' : 'Publish model'}
@@ -475,7 +531,14 @@ function TestQuestions({
           ) : undefined
         }
       />
-      <SourceAsk source={source} version={draft} onAnswered={setTested} />
+      <SourceAsk
+        source={source}
+        version={draft}
+        allowSaveExample
+        onAnswered={setTested}
+        className="h-[65dvh] min-h-[460px] rounded-xl border border-border"
+      />
+      <FeedbackTriage source={source} draftVersionId={draft.id} />
     </section>
   )
 }

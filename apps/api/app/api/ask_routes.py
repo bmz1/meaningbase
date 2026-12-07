@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -15,12 +14,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.ask_targets import AskPlan, build_ask_plan
-from app.auth.security import CurrentPrincipal, Principal
+from app.auth.security import CurrentPrincipal, EmbedChannel, Principal, require_channel
 from app.db.models import OntologyVersion, ProvenanceLedger
 from app.db.session import AsyncSessionLocal, DbSession, set_workspace_rls_context
-from app.ontology.service import ensure_workspace
+from app.llm.embeddings import EmbeddingClient
 from app.sql_engine.ask_pipeline import AskResponse, run_governed_ask, stream_governed_ask
 from app.sql_engine.guard import Dialect
+from app.sql_engine.provenance import ProvenanceEntry, persist_provenance_entry
 
 __all__ = ["AskRequest", "ProvenanceItem", "ask_router"]
 
@@ -60,36 +60,24 @@ async def _persist_provenance(
     req: AskRequest,
     response: AskResponse,
 ) -> None:
-    """Best-effort write to ProvenanceLedger with structured warning logging on DB unavailability."""
-    try:
-        await set_workspace_rls_context(db, principal.workspace_id)
-        await ensure_workspace(db, principal.workspace_id)
-        db.add(
-            ProvenanceLedger(
-                id=uuid4(),
-                workspace_id=principal.workspace_id,
-                execution_mode=principal.execution_mode,
-                workos_user_id=principal.workos_user_id,
-                end_tenant_id=principal.end_tenant_id,
-                end_user_id=principal.end_user_id,
-                channel=req.channel,
-                version_id=req.version_id,
-                question=req.question,
-                cache_tier=response.provenance.cache_tier,
-                decision_model=response.provenance.decision_model,
-                decision_scores_json=response.provenance.candidate_scores,
-                generated_sql=response.generated_sql,
-                scoped_sql_hash=response.provenance.scoped_sql_hash,
-                rls_claims_json=response.provenance.bound_params,
-                execution_ms=response.provenance.execution_ms,
-                status=response.status,
-            )
-        )
-        await db.commit()
-    except (SQLAlchemyError, OSError) as exc:
-        logger.warning("Skipping ProvenanceLedger write (internal Postgres unavailable): %s", exc)
-        with contextlib.suppress(SQLAlchemyError, OSError):
-            await db.rollback()
+    """Best-effort write to ProvenanceLedger via the shared provenance helper."""
+    await persist_provenance_entry(
+        db,
+        principal=principal,
+        entry=ProvenanceEntry(
+            channel=req.channel,
+            version_id=req.version_id,
+            question=req.question,
+            cache_tier=response.provenance.cache_tier,
+            decision_model=response.provenance.decision_model,
+            decision_scores=response.provenance.candidate_scores,
+            generated_sql=response.generated_sql,
+            scoped_sql_hash=response.provenance.scoped_sql_hash,
+            rls_claims=response.provenance.bound_params,
+            execution_ms=response.provenance.execution_ms,
+            status=response.status,
+        ),
+    )
 
 
 async def _plan_for(db: AsyncSession, principal: Principal, req: AskRequest) -> AskPlan:
@@ -104,6 +92,14 @@ async def _plan_for(db: AsyncSession, principal: Principal, req: AskRequest) -> 
     )
 
 
+def _ask_channel_for(req: AskRequest) -> EmbedChannel:
+    if req.channel == "mcp":
+        return "mcp"
+    if req.channel == "embed_ui":
+        return "embed_ui"
+    return "ask_api"
+
+
 @ask_router.post("/v1/ask", response_model=AskResponse)
 async def ask_question(
     req: AskRequest,
@@ -111,6 +107,7 @@ async def ask_question(
     db: DbSession,
 ) -> AskResponse:
     """Answer a natural-language question via Ontology + Decision Gate + sqlglot CTE-Shadow Guard."""
+    require_channel(principal, _ask_channel_for(req))
     plan = await _plan_for(db, principal, req)
     response = await run_governed_ask(
         question=req.question,
@@ -122,6 +119,7 @@ async def ask_question(
         decision_model_override=req.decision_model,
         decision_engine=plan.decision_engine,
         reranker=plan.reranker,
+        embedding_client=EmbeddingClient(),
     )
 
     await _persist_provenance(db, principal=principal, req=req, response=response)
@@ -135,6 +133,7 @@ async def ask_question_stream(
     db: DbSession,
 ) -> StreamingResponse:
     """SSE stream emitting progressive tool traces, text deltas, and final AskResponse."""
+    require_channel(principal, _ask_channel_for(req))
     plan = await _plan_for(db, principal, req)
 
     async def _on_complete(final_resp: AskResponse) -> None:
@@ -157,6 +156,7 @@ async def ask_question_stream(
             decision_model_override=req.decision_model,
             decision_engine=plan.decision_engine,
             reranker=plan.reranker,
+            embedding_client=EmbeddingClient(),
             on_complete=_on_complete,
         ),
         media_type="text/event-stream",

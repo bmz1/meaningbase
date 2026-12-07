@@ -1,6 +1,7 @@
 import { ArrowUp, RotateCcw, Square } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Button } from '~/components/ui/button'
+import { cn } from '~/lib/utils'
 
 interface PromptFormProps {
   value: string
@@ -11,6 +12,10 @@ interface PromptFormProps {
   isStreaming: boolean
   hasMessages: boolean
   scope: string
+  placeholder?: string
+  compact?: boolean
+  hideScope?: boolean
+  hideClear?: boolean
 }
 
 export function PromptForm({
@@ -22,10 +27,23 @@ export function PromptForm({
   isStreaming,
   hasMessages,
   scope,
+  placeholder = 'Ask a question about this data…',
+  compact = false,
+  hideScope = false,
+  hideClear = false,
 }: PromptFormProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  // shadcn chatbot-template '/' keyboard shortcut to focus composer
+  // Auto-grow textarea up to 5 lines so drawers and popups stay sleek.
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const maxHeight = compact ? 112 : 148
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`
+  }, [value, compact])
+
+  // '/' keyboard shortcut to focus composer
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (
@@ -41,8 +59,14 @@ export function PromptForm({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  const canSend = value.trim().length >= 2
+
   return (
-    <div className="rounded-2xl border border-input bg-card shadow-sm transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+    <div
+      className={cn(
+        'rounded-2xl border border-input bg-card shadow-xs transition-all focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20',
+      )}
+    >
       <textarea
         ref={textareaRef}
         value={value}
@@ -50,21 +74,31 @@ export function PromptForm({
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault()
-            if (!isStreaming && value.trim()) onSubmit()
+            if (!isStreaming && canSend) onSubmit()
           }
         }}
-        rows={2}
+        rows={compact ? 1 : 2}
         maxLength={2000}
         aria-label="Question"
-        placeholder="Ask a question about this data…"
-        className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+        placeholder={placeholder}
+        className={cn(
+          'w-full resize-none bg-transparent text-sm leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none',
+          compact ? 'px-3.5 pt-3 pb-1.5' : 'px-4 pt-3.5 pb-2',
+        )}
       />
 
       {/* InputGroup Addon Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs text-muted-foreground">{scope}</span>
-          {hasMessages && !isStreaming && (
+      <div
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-2 pb-2',
+          compact ? 'px-2.5' : 'px-3',
+        )}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {!hideScope && scope && (
+            <span className="truncate text-xs text-muted-foreground">{scope}</span>
+          )}
+          {!hideClear && hasMessages && !isStreaming && (
             <Button
               type="button"
               size="sm"
@@ -83,19 +117,18 @@ export function PromptForm({
             <Button
               type="button"
               size="icon"
-              variant="destructive"
-              className="h-8 w-8 rounded-full"
+              className={cn('rounded-full', compact ? 'h-7 w-7' : 'h-8 w-8')}
               onClick={onStop}
               aria-label="Stop streaming"
             >
-              <Square className="h-3.5 w-3.5 fill-current" />
+              <Square className="h-3 w-3 fill-current" />
             </Button>
           ) : (
             <Button
               type="button"
               size="icon"
-              className="h-8 w-8 rounded-full"
-              disabled={value.trim().length < 3}
+              className={cn('rounded-full', compact ? 'h-7 w-7' : 'h-8 w-8')}
+              disabled={!canSend}
               onClick={onSubmit}
               aria-label="Send message"
             >

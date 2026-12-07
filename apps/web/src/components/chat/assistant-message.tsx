@@ -1,5 +1,14 @@
 import { type UIMessage, getToolName, isTextUIPart, isToolUIPart } from 'ai'
-import { ChevronRight, Loader2, ThumbsDown, ThumbsUp } from 'lucide-react'
+import {
+  BookmarkCheck,
+  BookmarkPlus,
+  Check,
+  ChevronRight,
+  Copy,
+  Loader2,
+  ThumbsDown,
+  ThumbsUp,
+} from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { ChatMarkdown } from '~/components/chat/chat-markdown'
 import {
@@ -31,7 +40,11 @@ function toolName(part: Part): string | null {
   return isToolUIPart(part) ? getToolName(part) : null
 }
 
-function renderTool(part: Part, key: number): ReactNode {
+function renderTool(
+  part: Part,
+  key: number,
+  options: { hideSql: boolean; compact: boolean },
+): ReactNode {
   const name = toolName(part)
   if (!name) return null
   const view = part as unknown as ToolPartView
@@ -65,6 +78,8 @@ function renderTool(part: Part, key: number): ReactNode {
         input={view.input}
         output={view.output as ExecuteGovernedSqlOutput | undefined}
         errorText={view.errorText}
+        hideSql={options.hideSql}
+        compact={options.compact}
       />
     )
   }
@@ -154,20 +169,51 @@ export function AssistantMessage({
   showFollowUps,
   onAsk,
   onFeedback,
+  onSaveExample,
+  hideSql = false,
+  hideTrace = false,
+  compact = false,
 }: {
   message: UIMessage
   streaming: boolean
   showFollowUps: boolean
   onAsk: (question: string) => void
   onFeedback: (message: UIMessage, rating: FeedbackRating) => Promise<boolean>
+  onSaveExample?: (message: UIMessage, executionMode: 'internal' | 'b2b2b') => Promise<boolean>
+  hideSql?: boolean
+  hideTrace?: boolean
+  compact?: boolean
 }) {
   const [traceOpen, setTraceOpen] = useState(false)
   const [rating, setRating] = useState<FeedbackRating | null>(null)
   const [feedbackError, setFeedbackError] = useState(false)
+  const [copiedAnswer, setCopiedAnswer] = useState(false)
+  const [savingExample, setSavingExample] = useState(false)
+  const [savedExampleMode, setSavedExampleMode] = useState<'internal' | 'b2b2b' | null>(null)
+  const [saveExampleError, setSaveExampleError] = useState(false)
+  const [exampleMode, setExampleMode] = useState<'internal' | 'b2b2b'>('internal')
   const { trace, answer } = splitParts(message.parts)
   const followUps = showFollowUps && !streaming ? followUpsOf(message.parts) : []
   const working = streaming && answer.length === 0
   const steps = trace.filter(([, part]) => isToolUIPart(part)).length
+  const answerSql = answerSqlOf(message)
+  const answerMarkdownText = answer
+    .filter(([, part]) => isTextUIPart(part))
+    .map(([, part]) => (isTextUIPart(part) ? part.text : ''))
+    .join('\n\n')
+    .trim()
+  const toolOptions = { hideSql, compact }
+
+  async function copyAnswer() {
+    if (!answerMarkdownText) return
+    try {
+      await navigator.clipboard.writeText(answerMarkdownText)
+      setCopiedAnswer(true)
+      setTimeout(() => setCopiedAnswer(false), 1600)
+    } catch {
+      // Clipboard may be blocked in restricted iframe permissions.
+    }
+  }
 
   async function rate(next: FeedbackRating) {
     setFeedbackError(false)
@@ -178,9 +224,26 @@ export function AssistantMessage({
     }
   }
 
+  async function saveExample() {
+    if (!onSaveExample || savingExample) return
+    setSavingExample(true)
+    setSaveExampleError(false)
+    const ok = await onSaveExample(message, exampleMode)
+    setSavingExample(false)
+    if (ok) setSavedExampleMode(exampleMode)
+    else setSaveExampleError(true)
+  }
+
   return (
     <div className="min-w-0 flex-1 space-y-3">
-      {trace.length > 0 && (
+      {working && hideTrace && (
+        <div className="inline-flex items-center gap-2 rounded-full border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
+          <span>{steps > 0 ? 'Analyzing your data…' : 'Working on your question…'}</span>
+        </div>
+      )}
+
+      {!hideTrace && trace.length > 0 && (
         <details
           open={traceOpen || working}
           onToggle={(event) => {
@@ -212,7 +275,7 @@ export function AssistantMessage({
                   <ChatMarkdown text={part.text} />
                 </div>
               ) : (
-                renderTool(part, index)
+                renderTool(part, index, toolOptions)
               ),
             )}
           </div>
@@ -223,12 +286,27 @@ export function AssistantMessage({
         isTextUIPart(part) ? (
           <ChatMarkdown key={index} text={part.text} />
         ) : (
-          renderTool(part, index)
+          renderTool(part, index, toolOptions)
         ),
       )}
 
       {!streaming && answer.length > 0 && (
-        <div className="flex items-center gap-1 text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+          {answerMarkdownText && (
+            <button
+              type="button"
+              aria-label="Copy answer"
+              title="Copy answer"
+              onClick={() => void copyAnswer()}
+              className="rounded-md p-1.5 hover:bg-muted hover:text-foreground"
+            >
+              {copiedAnswer ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
           {(['up', 'down'] as const).map((value) => {
             const Icon = value === 'up' ? ThumbsUp : ThumbsDown
             return (
@@ -248,9 +326,51 @@ export function AssistantMessage({
               </button>
             )
           })}
+          {onSaveExample && answerSql && (
+            <div className="ml-1 inline-flex items-center gap-1 border-l border-border pl-2">
+              {savedExampleMode ? (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1 text-xs text-emerald-700"
+                >
+                  <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  Saved ({savedExampleMode === 'b2b2b' ? 'Customers' : 'Team'})
+                </span>
+              ) : (
+                <>
+                  <select
+                    aria-label="Verified example audience"
+                    value={exampleMode}
+                    onChange={(event) =>
+                      setExampleMode(event.target.value === 'b2b2b' ? 'b2b2b' : 'internal')
+                    }
+                    disabled={savingExample}
+                    className="h-6 rounded border border-border bg-background px-1.5 text-[11px] text-foreground"
+                  >
+                    <option value="internal">Team</option>
+                    <option value="b2b2b">Customers</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={savingExample}
+                    onClick={() => void saveExample()}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-muted hover:text-foreground disabled:opacity-50"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    {savingExample ? 'Saving…' : 'Save as verified example'}
+                  </button>
+                </>
+              )}
+              {saveExampleError && (
+                <span role="alert" className="text-xs text-destructive">
+                  Could not save example.
+                </span>
+              )}
+            </div>
+          )}
           {rating && (
             <span role="status" className="text-xs">
-              {rating === 'up' ? 'Thanks!' : 'Thanks — a data steward can review this answer.'}
+              {rating === 'up' ? 'Thanks!' : 'Thanks — flagged for steward review.'}
             </span>
           )}
           {feedbackError && (

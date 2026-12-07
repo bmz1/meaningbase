@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from abc import ABC, abstractmethod
+from collections import Counter
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -107,6 +108,18 @@ def propose_tenant_policy(profile: SchemaProfileResult) -> tuple[TenantPolicySpe
     detected_claims: list[str] = []
     direct_tables: set[str] = set()
 
+    # One customer column for the whole schema: the tenant-like column most tables carry. A
+    # per-table pick would key `customers` by customer_id and `invoices` by account_id, which needs
+    # two claims and isolates nothing consistently.
+    column_counts: Counter[str] = Counter(
+        col.column_name.lower()
+        for tbl in profile.tables
+        if not tbl.table_name.lower().startswith(INTERNAL_ONLY_PREFIXES)
+        for col in tbl.columns
+        if col.is_candidate_tenant_field
+    )
+    customer_column = column_counts.most_common(1)[0][0] if column_counts else None
+
     # Pass 1: classify internal_only, shared_reference, and direct tenant tables
     for tbl in profile.tables:
         tname = tbl.table_name.lower()
@@ -120,7 +133,11 @@ def propose_tenant_policy(profile: SchemaProfileResult) -> tuple[TenantPolicySpe
             audiences[tname] = "b2b2b_exposed"
             continue
 
-        tenant_cols = [c.column_name for c in tbl.columns if c.is_candidate_tenant_field]
+        tenant_cols = [
+            c.column_name
+            for c in tbl.columns
+            if c.is_candidate_tenant_field and c.column_name.lower() == customer_column
+        ]
         if tenant_cols:
             primary_claim = tenant_cols[0].lower()
             if primary_claim not in detected_claims:

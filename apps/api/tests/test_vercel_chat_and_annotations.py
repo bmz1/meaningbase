@@ -15,7 +15,6 @@ from pydantic_ai.usage import RunUsage
 from app.auth.security import Principal
 from app.llm.decisions import DecisionEngine, GeminiDecisionProvider
 from app.llm.providers import LlmClient
-from app.main import app
 from app.sql_engine.chat_agent import ChatAgentDeps
 from app.sql_engine.demo_target import build_demo_ask_target
 from app.sql_engine.follow_up_capability import suggest_follow_ups
@@ -29,8 +28,6 @@ from app.sql_engine.ontology_capability import (
     search_ontology,
 )
 from app.sql_engine.ontology_search import InMemoryOntologySearch
-
-client = TestClient(app)
 
 
 def _make_principal(
@@ -230,7 +227,7 @@ def _chat_payload() -> dict[str, object]:
     }
 
 
-def test_vercel_ai_chat_endpoint_streams_sdk_v7_protocol() -> None:
+def test_vercel_ai_chat_endpoint_streams_sdk_v7_protocol(client: TestClient) -> None:
     """Verify POST /v1/chat/vercel streams native Vercel AI SDK v7 UI message events."""
     with (
         patch.object(LlmClient, "is_configured", new_callable=PropertyMock, return_value=True),
@@ -249,7 +246,7 @@ def test_vercel_ai_chat_endpoint_streams_sdk_v7_protocol() -> None:
     assert "[DONE]" in body
 
 
-def test_vercel_ai_chat_runs_every_ontology_tool() -> None:
+def test_vercel_ai_chat_runs_every_ontology_tool(client: TestClient) -> None:
     """TestModel calls each tool once; every tool must succeed against the sample target."""
     with (
         patch.object(LlmClient, "is_configured", new_callable=PropertyMock, return_value=True),
@@ -273,14 +270,14 @@ def test_vercel_ai_chat_runs_every_ontology_tool() -> None:
     assert '"type":"tool-output-error"' not in resp.text
 
 
-def test_vercel_ai_chat_requires_a_generation_model() -> None:
+def test_vercel_ai_chat_requires_a_generation_model(client: TestClient) -> None:
     with patch.object(LlmClient, "is_configured", new_callable=PropertyMock, return_value=False):
         resp = client.post("/v1/chat/vercel", json=_chat_payload())
     assert resp.status_code == 503
     assert "generation model" in resp.json()["detail"]
 
 
-def test_vercel_ai_chat_rejects_unknown_version() -> None:
+def test_vercel_ai_chat_rejects_unknown_version(client: TestClient) -> None:
     resp = client.post(
         "/v1/chat/vercel",
         json=_chat_payload(),
@@ -289,7 +286,7 @@ def test_vercel_ai_chat_rejects_unknown_version() -> None:
     assert resp.status_code in (404, 503)
 
 
-def test_annotations_routes_forbid_b2b2b_end_tenant_mutations() -> None:
+def test_annotations_routes_forbid_b2b2b_end_tenant_mutations(client: TestClient) -> None:
     """B2B2B customer tokens must receive 403 on internal annotation/golden-query writes."""
     token_resp = client.post(
         "/v1/embed/tokens",

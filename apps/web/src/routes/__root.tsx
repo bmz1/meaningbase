@@ -1,4 +1,10 @@
-import { HeadContent, Outlet, Scripts, createRootRoute } from '@tanstack/react-router'
+import {
+  HeadContent,
+  Outlet,
+  Scripts,
+  createRootRoute,
+  useRouterState,
+} from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 import { AppShell } from '~/components/layout/app-shell'
 import { WorkspaceProvider } from '~/lib/workspace-context'
@@ -20,6 +26,17 @@ export const Route = createRootRoute({
 })
 
 function RootComponent() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const isFramelessEmbed = pathname === '/embed'
+
+  if (isFramelessEmbed) {
+    return (
+      <RootDocument>
+        <Outlet />
+      </RootDocument>
+    )
+  }
+
   return (
     <RootDocument>
       <WorkspaceProvider>

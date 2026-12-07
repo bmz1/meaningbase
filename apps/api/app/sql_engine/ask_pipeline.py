@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from app.auth.security import Principal
 from app.config import get_settings
 from app.llm.decisions import DecisionEngine, DecisionGateResult
+from app.llm.embeddings import EmbeddingClient
 from app.llm.reranking import OpenRouterReranker
 from app.sql_engine.ask_target import AskTarget
 from app.sql_engine.cache import (
@@ -116,6 +117,7 @@ async def execute_governed_ask_events(
     cache_client: TwoTierSemanticCache | None = None,
     decision_engine: DecisionEngine | None = None,
     reranker: OpenRouterReranker | None = None,
+    embedding_client: EmbeddingClient | None = None,
     emit_text_deltas: bool = False,
 ) -> AsyncIterator[PipelineEvent]:
     """Single source-of-truth governed Text-to-SQL pipeline emitting progressive events."""
@@ -256,6 +258,15 @@ async def execute_governed_ask_events(
         },
     )
     cache_tier: Literal["miss", "template", "result"] = "miss"
+    question_embedding: list[float] | None = None
+    if use_cache and embedding_client is not None and embedding_client.is_configured:
+        try:
+            vectors = await embedding_client.embed_texts([question])
+            if vectors:
+                question_embedding = vectors[0]
+        except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+            logger.warning("Tier-1 cache embedding skipped (%s)", type(exc).__name__)
+
     cached_tpl = (
         await active_cache.lookup_template(
             workspace_id=principal.workspace_id,
@@ -263,6 +274,7 @@ async def execute_governed_ask_events(
             execution_mode=principal.execution_mode,
             dialect=target_dialect,
             question=question,
+            question_embedding=question_embedding,
             decision_engine=active_decision,
         )
         if use_cache
@@ -343,6 +355,7 @@ async def execute_governed_ask_events(
                 concepts_used=synth.concepts_used,
                 rules_used=synth.rules_used,
                 dialect=target_dialect,
+                embedding=question_embedding,
             ),
         )
 
@@ -488,6 +501,7 @@ async def run_governed_ask(
     cache_client: TwoTierSemanticCache | None = None,
     decision_engine: DecisionEngine | None = None,
     reranker: OpenRouterReranker | None = None,
+    embedding_client: EmbeddingClient | None = None,
 ) -> AskResponse:
     """Execute governed Text-to-SQL pipeline and return the final `AskResponse`."""
     final_response: AskResponse | None = None
@@ -503,6 +517,7 @@ async def run_governed_ask(
         cache_client=cache_client,
         decision_engine=decision_engine,
         reranker=reranker,
+        embedding_client=embedding_client,
         emit_text_deltas=False,
     ):
         if evt.response is not None:
@@ -526,6 +541,7 @@ async def stream_governed_ask(
     cache_client: TwoTierSemanticCache | None = None,
     decision_engine: DecisionEngine | None = None,
     reranker: OpenRouterReranker | None = None,
+    embedding_client: EmbeddingClient | None = None,
     on_complete: Callable[[AskResponse], Awaitable[None]] | None = None,
 ) -> AsyncIterator[str]:
     """Stream progressive message parts (tool traces + text deltas + complete) over SSE."""
@@ -541,6 +557,7 @@ async def stream_governed_ask(
         cache_client=cache_client,
         decision_engine=decision_engine,
         reranker=reranker,
+        embedding_client=embedding_client,
         emit_text_deltas=True,
     ):
         if evt.response is not None and on_complete is not None:

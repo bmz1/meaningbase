@@ -1,10 +1,10 @@
 import { Link } from '@tanstack/react-router'
-import { Loader2 } from 'lucide-react'
+import { Copy, Loader2, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { OntologyGraph } from '~/components/dashboard/ontology-graph'
+import { GlossaryEditor } from '~/components/sources/glossary-editor'
 import { ModelHealthBanner, useModelHealth } from '~/components/sources/model-health'
 import { SourceAnnotations } from '~/components/sources/source-annotations'
-import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '~/components/ui/tabs'
 import {
@@ -13,11 +13,11 @@ import {
   type OntologyVersionDetail,
   type SourceTableItem,
   autoDraftSourceFn,
+  cloneVersionFn,
   exportOssieYamlFn,
   getOntologyVersionFn,
+  importOssieYamlFn,
   listSourceTablesFn,
-  updateDraftConceptFn,
-  updateDraftRelationshipFn,
 } from '~/server/api'
 
 export function SourceModel({
@@ -31,10 +31,13 @@ export function SourceModel({
   const [detail, setDetail] = useState<OntologyVersionDetail | null>(null)
   const [tables, setTables] = useState<SourceTableItem[]>([])
   const [busy, setBusy] = useState(false)
+  const [cloning, setCloning] = useState(false)
+  const [importing, setImporting] = useState(false)
   const [error, setError] = useState('')
   const [draftError, setDraftError] = useState(false)
   const [draftNote, setDraftNote] = useState('')
   const [yaml, setYaml] = useState('')
+  const [importText, setImportText] = useState('')
   const [revision, setRevision] = useState(0)
   const versionId = version?.id
   const health = useModelHealth(versionId, revision)
@@ -84,6 +87,52 @@ export function SourceModel({
     }
   }
 
+  async function cloneToDraft() {
+    if (!version) return
+    setCloning(true)
+    setError('')
+    setDraftError(false)
+    setDraftNote('')
+    try {
+      const result = await cloneVersionFn({ data: { versionId: version.id } })
+      if (result.ok) {
+        setDraftNote(
+          `Cloned v${version.version_num} into editable Draft v${result.versionNum} (preserving edits, rules, and verified examples).`,
+        )
+        await refresh()
+      } else {
+        setError(result.error)
+      }
+    } catch {
+      setError('Could not clone this version into a new draft.')
+    } finally {
+      setCloning(false)
+    }
+  }
+
+  async function importYaml() {
+    if (!importText.trim()) return
+    setImporting(true)
+    setError('')
+    setDraftNote('')
+    try {
+      const result = await importOssieYamlFn({
+        data: { sourceId: source.id, yamlContent: importText },
+      })
+      if (result.ok) {
+        setImportText('')
+        setDraftNote(`Imported Ossie YAML as Draft v${result.versionNum}.`)
+        await refresh()
+      } else {
+        setError(result.error)
+      }
+    } catch {
+      setError('Could not import Ossie YAML.')
+    } finally {
+      setImporting(false)
+    }
+  }
+
   async function showDraftError(message: string) {
     const current = (await refresh()).find((item) => item.id === source.id)?.latest_version
     if (current?.status === 'draft' && current.id !== versionId) {
@@ -109,7 +158,7 @@ export function SourceModel({
         <div>
           <h2 className="font-semibold">Business model</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Review how business terms and joins map to {source.name}.
+            Curate business concepts, metrics, terms, and joins mapped to {source.name}.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -123,10 +172,30 @@ export function SourceModel({
                 Test draft
               </Link>
             </Button>
+          ) : version ? (
+            <>
+              <Button disabled={cloning || busy} onClick={() => void cloneToDraft()}>
+                {cloning ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-4 w-4" aria-hidden="true" />
+                )}
+                {cloning ? 'Cloning…' : `New draft from v${version.version_num}`}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={busy || cloning}
+                onClick={() => void draft()}
+                title="Re-run auto-draft from scratch using the schema"
+              >
+                {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                {busy ? 'Building model…' : 'Re-draft from schema'}
+              </Button>
+            </>
           ) : (
             <Button disabled={busy} onClick={() => void draft()}>
               {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              {busy ? 'Building model…' : version ? 'Create new draft' : 'Generate draft'}
+              {busy ? 'Building model…' : 'Generate draft'}
             </Button>
           )}
         </div>
@@ -161,54 +230,18 @@ export function SourceModel({
         (model ? (
           <Tabs defaultValue="catalog" className="space-y-4">
             <TabsList>
-              <TabsTrigger value="catalog">Definitions & joins</TabsTrigger>
+              <TabsTrigger value="catalog">Glossary & curation</TabsTrigger>
               <TabsTrigger value="graph">Graph</TabsTrigger>
               <TabsTrigger value="rules">Rules & examples</TabsTrigger>
-              <TabsTrigger value="export">Export</TabsTrigger>
+              <TabsTrigger value="yaml">Ossie YAML</TabsTrigger>
             </TabsList>
-            <TabsContent value="catalog" className="grid gap-3 sm:grid-cols-2">
-              {model.concepts.map((concept) => (
-                <ConceptCard
-                  key={concept.id}
-                  concept={concept}
-                  editable={model.status === 'draft'}
-                  onSaved={() => setRevision((value) => value + 1)}
-                />
-              ))}
-              {model.relationships.map((join) => (
-                <details key={join.id} className="rounded-lg border border-border p-4 text-sm">
-                  <summary className="cursor-pointer font-medium">{join.relation_name}</summary>
-                  <p className="mt-2 text-muted-foreground">{join.cardinality}</p>
-                  {model.status === 'draft' ? (
-                    <ModelTextEditor
-                      label={`Join for ${join.relation_name}`}
-                      action="Save join"
-                      value={join.join_sql}
-                      save={(joinSql) =>
-                        updateDraftRelationshipFn({ data: { relationshipId: join.id, joinSql } })
-                      }
-                      onSaved={() => setRevision((value) => value + 1)}
-                    />
-                  ) : (
-                    <pre className="mt-2 whitespace-pre-wrap break-words text-xs">
-                      {join.join_sql}
-                    </pre>
-                  )}
-                </details>
-              ))}
-              {model.sql_attributes.map((metric) => (
-                <details key={metric.id} className="rounded-lg border border-border p-4 text-sm">
-                  <summary className="cursor-pointer font-medium">{metric.name}</summary>
-                  <pre className="mt-2 whitespace-pre-wrap break-words text-xs">
-                    {metric.sql_expression}
-                  </pre>
-                </details>
-              ))}
-              {model.concepts.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  This model contains no concepts yet.
-                </p>
-              )}
+            <TabsContent value="catalog">
+              <GlossaryEditor
+                model={model}
+                tables={tables}
+                editable={model.status === 'draft'}
+                onMutated={() => setRevision((value) => value + 1)}
+              />
             </TabsContent>
             <TabsContent value="graph">
               <OntologyGraph
@@ -223,26 +256,63 @@ export function SourceModel({
                 versionId={model.id}
                 editable={model.status === 'draft'}
                 onChange={() => {
+                  setRevision((value) => value + 1)
                   void refresh()
                 }}
               />
             </TabsContent>
-            <TabsContent value="export" className="space-y-3">
-              <Button
-                variant="outline"
-                onClick={async () => {
-                  const result = await exportOssieYamlFn({ data: { versionId: model.id } })
-                  if (result) setYaml(result)
-                  else setError('The YAML export is unavailable. Try again.')
-                }}
-              >
-                Load Ossie YAML
-              </Button>
-              {yaml && (
-                <pre className="max-h-96 overflow-auto rounded-md border bg-muted p-3 text-xs">
-                  {yaml}
-                </pre>
-              )}
+            <TabsContent value="yaml" className="grid gap-4 lg:grid-cols-2">
+              <div className="space-y-3 rounded-xl border border-border p-4">
+                <div>
+                  <h3 className="text-sm font-semibold">Export Ossie YAML</h3>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Export this version as portable Ossie YAML for Git or backups.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    const result = await exportOssieYamlFn({ data: { versionId: model.id } })
+                    if (result) setYaml(result)
+                    else setError('The YAML export is unavailable. Try again.')
+                  }}
+                >
+                  Load Ossie YAML
+                </Button>
+                {yaml && (
+                  <pre className="max-h-96 overflow-auto rounded-md border bg-muted p-3 text-xs">
+                    {yaml}
+                  </pre>
+                )}
+              </div>
+              <div className="space-y-3 rounded-xl border border-border p-4">
+                <div>
+                  <h3 className="text-sm font-semibold">Import Ossie YAML</h3>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Paste an Ossie YAML model to create a new editable draft for {source.name}.
+                  </p>
+                </div>
+                <textarea
+                  rows={8}
+                  value={importText}
+                  onChange={(event) => setImportText(event.target.value)}
+                  placeholder="Paste Ossie YAML here…"
+                  className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs"
+                />
+                <Button
+                  size="sm"
+                  disabled={importing || !importText.trim()}
+                  onClick={() => void importYaml()}
+                >
+                  {importing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {importing ? 'Importing…' : 'Import as new draft'}
+                </Button>
+              </div>
             </TabsContent>
           </Tabs>
         ) : (
@@ -254,102 +324,6 @@ export function SourceModel({
           </div>
         ))}
     </section>
-  )
-}
-
-function ConceptCard({
-  concept,
-  editable,
-  onSaved,
-}: {
-  concept: OntologyVersionDetail['concepts'][number]
-  editable: boolean
-  onSaved: () => void
-}) {
-  return (
-    <article className="space-y-2 rounded-lg border border-border p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">{concept.name}</h3>
-        <Badge variant={concept.status === 'certified' ? 'success' : 'secondary'}>
-          {concept.status === 'certified' ? 'Certified' : 'Draft'}
-        </Badge>
-      </div>
-      {editable ? (
-        <ModelTextEditor
-          label={`Definition of ${concept.name}`}
-          action="Save definition"
-          value={concept.description}
-          save={(description) =>
-            updateDraftConceptFn({ data: { conceptId: concept.id, description } })
-          }
-          onSaved={onSaved}
-        />
-      ) : (
-        <p className="text-sm text-muted-foreground">{concept.description}</p>
-      )}
-      {concept.subtype_filter_sql && (
-        <code className="break-words text-xs">{concept.subtype_filter_sql}</code>
-      )}
-    </article>
-  )
-}
-
-function ModelTextEditor({
-  label,
-  action,
-  value,
-  save,
-  onSaved,
-}: {
-  label: string
-  action: string
-  value: string
-  save: (value: string) => Promise<boolean>
-  onSaved: () => void
-}) {
-  const [text, setText] = useState(value)
-  const [saving, setSaving] = useState(false)
-  const [status, setStatus] = useState('')
-
-  return (
-    <form
-      className="mt-2 space-y-2"
-      onSubmit={async (event) => {
-        event.preventDefault()
-        setSaving(true)
-        setStatus('')
-        try {
-          if (await save(text.trim())) {
-            setStatus('Saved.')
-            onSaved()
-          } else setStatus('Could not save your edit.')
-        } catch {
-          setStatus('Could not save your edit.')
-        } finally {
-          setSaving(false)
-        }
-      }}
-    >
-      <textarea
-        aria-label={label}
-        rows={3}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        className="w-full rounded-md border border-input bg-background p-2 text-sm"
-      />
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={saving || !text.trim() || text.trim() === value}
-      >
-        {saving ? 'Saving…' : action}
-      </Button>
-      {status && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {status}
-        </p>
-      )}
-    </form>
   )
 }
 

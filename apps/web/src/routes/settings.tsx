@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
+import { ApiKeysSection } from '~/components/settings/api-keys-section'
 import { OpenRouterModelPicker } from '~/components/settings/openrouter-model-picker'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
@@ -211,6 +212,7 @@ function SettingsPage() {
           <OpenRouterModelSettings settings={settings} kind="reranker" />
         </>
       )}
+      <ApiKeysSection />
     </div>
   )
 }

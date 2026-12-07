@@ -1,10 +1,15 @@
-import { useState } from 'react'
+import { Link } from '@tanstack/react-router'
+import { Eye } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { VercelChat } from '~/components/chat/vercel-chat'
-import { SourceAnnotations } from '~/components/sources/source-annotations'
+import { CustomerSetup } from '~/components/sources/customer-setup'
+import { EmbedConfigurator } from '~/components/sources/embed-configurator'
 import { Button } from '~/components/ui/button'
 import {
+  type CustomerList,
   type CustomerQueryEvent,
   type DataSourceItem,
+  listCustomersFn,
   listCustomerQueryEventsFn,
   getOntologyVersionFn,
   previewSqlGuardFn,
@@ -21,6 +26,8 @@ export function CustomerAccess({
   const [tokenInput, setTokenInput] = useState('')
   const [preview, setPreview] = useState<{ token: string; customer: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  // Bumped on every save so the customers list reloads against the new customer column.
+  const [saves, setSaves] = useState(0)
   const [error, setError] = useState('')
   const [sql, setSql] = useState('')
   const [guardResult, setGuardResult] = useState<{ ok: boolean; message: string } | null>(null)
@@ -56,23 +63,19 @@ export function CustomerAccess({
       <div>
         <h2 className="font-semibold">Customer access</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Review table visibility and test the published model as a customer.
+          Choose which tables your customers can query and how their rows are separated, then check
+          the result by viewing the model as one of them.
         </p>
       </div>
       {source.table_count > 0 && (
-        <details className="rounded-lg border border-border p-4">
-          <summary className="cursor-pointer text-sm font-medium">
-            Table visibility and tenant policy
-          </summary>
-          <SourceAnnotations
-            activeSource={source}
-            initialTab="tables"
-            accessOnly
-            onChange={() => {
-              void refresh()
-            }}
-          />
-        </details>
+        <CustomerSetup
+          sourceId={source.id}
+          published={Boolean(source.published_version)}
+          onSaved={() => {
+            setSaves((count) => count + 1)
+            void refresh()
+          }}
+        />
       )}
       {!version ? (
         <p className="rounded-lg border border-border p-4 text-sm">
@@ -80,10 +83,11 @@ export function CustomerAccess({
         </p>
       ) : (
         <div className="space-y-4 rounded-lg border border-border p-4">
+          <CustomerPreviewList key={`${source.b2b2b_enabled}:${saves}`} sourceId={source.id} />
           {preview ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">Preview as {preview.customer}</h3>
+                <h3 className="text-sm font-semibold">Testing a token for {preview.customer}</h3>
                 <Button
                   variant="outline"
                   size="sm"
@@ -152,31 +156,43 @@ export function CustomerAccess({
                 )}
               </details>
             </>
-          ) : !source.b2b2b_enabled ? (
-            <p className="text-sm">
-              Configure a tenant policy for this source to open customer preview.
-            </p>
-          ) : (
-            <form onSubmit={connectPreview} className="flex flex-wrap items-end gap-3">
-              <label className="min-w-52 flex-1 space-y-1.5 text-sm font-medium">
-                <span>Customer embed token</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  className="w-full rounded-md border border-input bg-background px-3 py-2"
-                  value={tokenInput}
-                  onChange={(event) => setTokenInput(event.target.value)}
-                />
-              </label>
-              <Button type="submit" disabled={busy || !tokenInput.trim()}>
-                {busy ? 'Checking access…' : 'Start customer preview'}
-              </Button>
-              {error && (
-                <p role="alert" className="w-full text-sm text-destructive">
-                  {error}
-                </p>
-              )}
-            </form>
+          ) : !source.b2b2b_enabled ? null : (
+            <details className="border-t border-border pt-3">
+              <summary className="cursor-pointer text-sm font-medium">
+                Test a token from your app
+              </summary>
+              <p className="mt-1 mb-3 text-sm text-muted-foreground">
+                Paste a token your backend minted to check exactly what it grants.
+              </p>
+              <form onSubmit={connectPreview} className="flex flex-wrap items-end gap-3">
+                <label className="min-w-52 flex-1 space-y-1.5 text-sm font-medium">
+                  <span>Customer embed token</span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    className="w-full rounded-md border border-input bg-background px-3 py-2"
+                    value={tokenInput}
+                    onChange={(event) => setTokenInput(event.target.value)}
+                  />
+                </label>
+                <Button type="submit" disabled={busy || !tokenInput.trim()}>
+                  {busy ? 'Checking access…' : 'Test token'}
+                </Button>
+                {error && (
+                  <p role="alert" className="w-full text-sm text-destructive">
+                    {error}
+                  </p>
+                )}
+              </form>
+            </details>
+          )}
+          {source.b2b2b_enabled && (
+            <EmbedConfigurator
+              sourceId={source.id}
+              sourceName={source.name}
+              versionId={version.id}
+              refreshKey={saves}
+            />
           )}
           {source.b2b2b_enabled && (
             <details className="space-y-2 border-t border-border pt-3">
@@ -212,6 +228,66 @@ export function CustomerAccess({
       )}
       <CustomerQueryActivity sourceId={source.id} />
     </section>
+  )
+}
+
+/** Customers from the customer column, each one click away from their view of Ask. */
+function CustomerPreviewList({ sourceId }: { sourceId: string }) {
+  const [list, setList] = useState<CustomerList | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let current = true
+    listCustomersFn({ data: { sourceId } })
+      .then((result) => {
+        if (!current) return
+        if (result.ok) setList(result.data)
+        else setError(result.error)
+      })
+      .catch(() => current && setError('Customers are unavailable.'))
+    return () => {
+      current = false
+    }
+  }, [sourceId])
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-sm font-semibold">View as a customer</h3>
+        <p className="mt-0.5 text-sm text-muted-foreground">
+          Ask questions exactly as a customer would, with their rows only. You can also switch from
+          the View as customer menu at the top.
+        </p>
+      </div>
+      {error ? (
+        <p className="rounded-lg bg-muted/60 px-3 py-2.5 text-sm">
+          {error} Choose the customer column above and save customer access.
+        </p>
+      ) : !list ? (
+        <p className="text-sm text-muted-foreground">Finding customers…</p>
+      ) : list.customers.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No customers found in {list.column}.</p>
+      ) : (
+        <ul className="flex flex-wrap gap-2">
+          {list.customers.slice(0, 12).map((customer) => (
+            <li key={customer.id}>
+              <Link
+                to="/sources/$sourceId"
+                params={{ sourceId }}
+                search={{ view: 'ask', as: customer.id }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-sm hover:border-highlight hover:bg-highlight/15"
+              >
+                <Eye className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                {customer.id}
+                <span className="text-xs text-muted-foreground">
+                  {customer.rows.toLocaleString()} rows
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 

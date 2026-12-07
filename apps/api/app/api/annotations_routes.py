@@ -21,8 +21,9 @@ from app.db.models import (
     TenantIsolationPolicy,
 )
 from app.db.session import DbSession, set_workspace_rls_context
-from app.ontology.indexer import embed_golden_question
+from app.ontology.indexer import embed_golden_question, index_ontology_version
 from app.ontology.service import ensure_workspace
+from app.sql_engine.cache import semantic_cache
 from app.types import Audience, Dialect, ExecutionMode, TableIsolationMode
 
 __all__ = [
@@ -269,6 +270,7 @@ async def create_golden_query(
     )
     db.add(gq)
     await db.commit()
+    await semantic_cache.invalidate_workspace(principal.workspace_id)
     return {
         "id": str(gq.id),
         "version_id": str(gq.version_id),
@@ -289,8 +291,12 @@ async def delete_golden_query(
     gq = await db.get(GoldenQuery, query_id)
     if not gq or gq.workspace_id != principal.workspace_id:
         raise HTTPException(status_code=404, detail="Golden query not found.")
+    version = await db.get(OntologyVersion, gq.version_id, with_for_update=True)
+    if version is not None and version.status != "draft":
+        raise HTTPException(status_code=409, detail="Open a draft to remove verified examples.")
     await db.delete(gq)
     await db.commit()
+    await semantic_cache.invalidate_workspace(principal.workspace_id)
 
 
 class CreateBusinessRuleRequest(BaseModel):
@@ -394,7 +400,11 @@ async def create_source_business_rule(
         status="certified",
     )
     db.add(rule)
+    latest_ver.ossie_yaml_snapshot = None
+    await db.flush()
+    await index_ontology_version(db, latest_ver.id)
     await db.commit()
+    await semantic_cache.invalidate_workspace(principal.workspace_id)
     return {
         "id": str(rule.id),
         "version_id": str(rule.version_id),
@@ -416,5 +426,14 @@ async def delete_source_business_rule(
     rule = await db.get(BusinessRule, rule_id)
     if not rule or rule.workspace_id != principal.workspace_id:
         raise HTTPException(status_code=404, detail="Business rule not found.")
+    version = await db.get(OntologyVersion, rule.version_id, with_for_update=True)
+    if version is not None and version.status != "draft":
+        raise HTTPException(status_code=409, detail="Open a draft to remove business rules.")
+    version_id = rule.version_id
     await db.delete(rule)
+    if version is not None:
+        version.ossie_yaml_snapshot = None
+    await db.flush()
+    await index_ontology_version(db, version_id)
     await db.commit()
+    await semantic_cache.invalidate_workspace(principal.workspace_id)

@@ -110,22 +110,26 @@ class PostgresConnector(DatabaseConnector):
                 )
                 pk_cols = {r["column_name"] for r in await cur.fetchall()}
 
-                # Foreign keys
+                # Foreign keys. Read from pg_constraint: information_schema.constraint_column_usage
+                # only lists tables the connecting role owns, so a read-only account sees none.
                 await cur.execute(
                     """
-                    SELECT kcu.column_name AS from_column,
-                           ccu.table_name AS to_table,
-                           ccu.column_name AS to_column
-                    FROM information_schema.table_constraints tc
-                    JOIN information_schema.key_column_usage kcu
-                      ON tc.constraint_name = kcu.constraint_name
-                     AND tc.table_schema = kcu.table_schema
-                    JOIN information_schema.constraint_column_usage ccu
-                      ON ccu.constraint_name = tc.constraint_name
-                     AND ccu.table_schema = tc.table_schema
-                    WHERE tc.constraint_type = 'FOREIGN KEY'
-                      AND tc.table_schema = %s
-                      AND tc.table_name = %s
+                    SELECT a.attname AS from_column,
+                           rt.relname AS to_table,
+                           ra.attname AS to_column
+                    FROM pg_catalog.pg_constraint con
+                    JOIN pg_catalog.pg_class t ON t.oid = con.conrelid
+                    JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+                    JOIN pg_catalog.pg_class rt ON rt.oid = con.confrelid
+                    CROSS JOIN LATERAL unnest(con.conkey, con.confkey) AS k(from_attnum, to_attnum)
+                    JOIN pg_catalog.pg_attribute a
+                      ON a.attrelid = con.conrelid AND a.attnum = k.from_attnum
+                    JOIN pg_catalog.pg_attribute ra
+                      ON ra.attrelid = con.confrelid AND ra.attnum = k.to_attnum
+                    WHERE con.contype = 'f'
+                      AND n.nspname = %s
+                      AND t.relname = %s
+                    ORDER BY con.conname, k.from_attnum
                     """,
                     (schema_name, table_name),
                 )
@@ -162,8 +166,9 @@ class PostgresConnector(DatabaseConnector):
                         and col_name not in pk_cols
                     ):
                         sample_q = pg_sql_builder.SQL(
-                            "SELECT DISTINCT {col} AS val FROM {sch}.{tbl} "
-                            "WHERE {col} IS NOT NULL LIMIT 10"
+                            "SELECT DISTINCT val FROM ("
+                            "SELECT {col} AS val FROM {sch}.{tbl} WHERE {col} IS NOT NULL LIMIT 1000"
+                            ") AS _mb_sample LIMIT 10"
                         ).format(
                             col=pg_sql_builder.Identifier(col_name),
                             sch=pg_sql_builder.Identifier(schema_name),

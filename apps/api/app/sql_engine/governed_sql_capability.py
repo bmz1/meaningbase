@@ -18,8 +18,10 @@ from pydantic_ai.capabilities import Capability
 
 from app.config import get_settings
 from app.sql_engine.answer_trust import assess_answer_trust
+from app.sql_engine.cache import CachedQueryResult, semantic_cache
 from app.sql_engine.guard import Dialect, SqlGuardError, guard_and_rewrite_sql
 from app.sql_engine.ontology_capability import OntologyDeps
+from app.sql_engine.provenance import ProvenanceEntry
 
 __all__ = ["execute_governed_sql", "governed_sql_capability"]
 
@@ -114,6 +116,20 @@ async def execute_governed_sql(
             source_catalog=deps.target.context.source_catalog,
         )
     except SqlGuardError as exc:
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        if deps.provenance_recorder is not None:
+            await deps.provenance_recorder(
+                ProvenanceEntry(
+                    channel=deps.channel,
+                    question=deps.user_question or title,
+                    status="blocked",
+                    version_id=deps.version_id,
+                    cache_tier="miss",
+                    decision_model=deps.decision_engine.model,
+                    generated_sql=sql,
+                    execution_ms=elapsed_ms,
+                )
+            )
         return {
             "status": "blocked",
             "title": title,
@@ -126,9 +142,10 @@ async def execute_governed_sql(
             "rows": [],
             "provenance": {
                 **provenance,
+                "cache_tier": "miss",
                 "scoped_tables": [],
                 "bound_params": {},
-                "execution_ms": int((time.perf_counter() - t0) * 1000),
+                "execution_ms": elapsed_ms,
             },
         }
 
@@ -137,28 +154,73 @@ async def execute_governed_sql(
     status_val: Literal["answered", "sql_preview_only"] = "sql_preview_only"
     exec_note: str | None = None
     database_error: str | None = None
+    cache_tier: Literal["miss", "result"] = "miss"
+    active_cache = deps.cache_client or semantic_cache
 
     if deps.execute_query:
-        try:
-            columns, raw_rows = await deps.target.connector_for(run_dialect).execute_readonly(
-                guarded.guarded_sql,
-                guarded.bound_params,
-                timeout_seconds=get_settings().query_timeout_seconds,
+        cached_res = (
+            await active_cache.lookup_result(
+                workspace_id=principal.workspace_id,
+                end_tenant_id=principal.end_tenant_id,
+                claims=principal.claims,
+                ontology_version=deps.target.version_key,
+                scoped_sql_hash=guarded.scoped_sql_hash,
             )
-            rows = [{k: _json_safe(v) for k, v in r.items()} for r in raw_rows]
+            if deps.use_cache
+            else None
+        )
+        if cached_res is not None:
+            columns = cached_res.columns
+            rows = cached_res.rows
             status_val = "answered"
-        except (psycopg.Error, ClickHouseError, OSError, TimeoutError) as exc:
-            database_error = _database_error_hint(exc)
-            logger.warning(
-                "Chat agent %s execution failed: %s (%s)",
-                run_dialect,
-                type(exc).__name__,
-                database_error or "no detail",
+            cache_tier = "result"
+        else:
+            try:
+                columns, raw_rows = await deps.target.connector_for(run_dialect).execute_readonly(
+                    guarded.guarded_sql,
+                    guarded.bound_params,
+                    timeout_seconds=get_settings().query_timeout_seconds,
+                )
+                rows = [{k: _json_safe(v) for k, v in r.items()} for r in raw_rows]
+                status_val = "answered"
+                if deps.use_cache:
+                    await active_cache.store_result(
+                        workspace_id=principal.workspace_id,
+                        end_tenant_id=principal.end_tenant_id,
+                        claims=principal.claims,
+                        ontology_version=deps.target.version_key,
+                        scoped_sql_hash=guarded.scoped_sql_hash,
+                        result=CachedQueryResult(columns=columns, rows=rows),
+                    )
+            except (psycopg.Error, ClickHouseError, OSError, TimeoutError) as exc:
+                database_error = _database_error_hint(exc)
+                logger.warning(
+                    "Chat agent %s execution failed: %s (%s)",
+                    run_dialect,
+                    type(exc).__name__,
+                    database_error or "no detail",
+                )
+                exec_note = (
+                    "The database could not run this query; showing the verified SQL. "
+                    "You can rephrase the question or try again."
+                )
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    if deps.provenance_recorder is not None:
+        await deps.provenance_recorder(
+            ProvenanceEntry(
+                channel=deps.channel,
+                question=deps.user_question or title,
+                status=status_val,
+                version_id=deps.version_id,
+                cache_tier=cache_tier,
+                decision_model=deps.decision_engine.model,
+                generated_sql=sql,
+                scoped_sql_hash=guarded.scoped_sql_hash,
+                rls_claims=guarded.bound_params,
+                execution_ms=elapsed_ms,
             )
-            exec_note = (
-                "The database could not run this query; showing the verified SQL. "
-                "You can rephrase the question or try again."
-            )
+        )
 
     trust = assess_answer_trust(
         sql=sql,
@@ -183,9 +245,10 @@ async def execute_governed_sql(
         "rows": rows,
         "provenance": {
             **provenance,
+            "cache_tier": cache_tier,
             "scoped_tables": guarded.scoped_tables,
             "bound_params": guarded.bound_params,
             "scoped_sql_hash": guarded.scoped_sql_hash,
-            "execution_ms": int((time.perf_counter() - t0) * 1000),
+            "execution_ms": elapsed_ms,
         },
     }

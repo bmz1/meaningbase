@@ -37,11 +37,11 @@ guess at joins, invent metrics, and have no idea which rows a given user may see
 | | |
 | --- | --- |
 | **Auto-drafted business model** | Profiles tables, columns, keys and sample values, then drafts concepts, subtypes, synonyms, metrics, rules and joins. Each concept is checked against the real schema. Works without a model too (schema-only draft). |
-| **Review and publish** | Edit definitions and joins, set what customers can see, test with real questions, save good answers as verified examples. A health check blocks publishing a model with broken links or SQL. |
-| **Conversational analyst** | Chat that explores the model, asks when a question is ambiguous, runs one governed query, and replies with a chart or table, a short summary, and suggested follow-ups. |
+| **Review and publish** | Searchable glossary editor for concepts, metrics, terms, rules and joins; non-destructive draft cloning (`v1 → Draft v2`), customer visibility controls, feedback triage inbox, and a health check that blocks publishing broken links or SQL. |
+| **Conversational analyst** | Streaming chat that explores the model, asks when a question is ambiguous, runs one governed query, and replies with charts, KPIs, tables, 1-click CSV export, a short summary, and suggested follow-ups. |
 | **Hybrid retrieval** | Full-text and vector search over the model, merged and expanded along joins, so large models stay focused. Verified examples are used as few-shot guidance, and an exact match skips the model entirely. |
-| **Trust and audit** | Trust badges, a collapsible "How I got this" trace, the exact SQL that ran, thumbs up/down feedback, and a provenance log of every question. |
-| **Customer-facing answers** | Short-lived scoped tokens for embedding the chat or calling the API on behalf of a customer. Results are cached per customer, never shared. |
+| **Trust and audit** | Trust badges, a collapsible "How I got this" trace, the exact SQL that ran, thumbs up/down feedback with steward triage, and a provenance log of every question. |
+| **Embeddable customer analytics** | Frameless `/embed` surface, `@meaningbase/react` (`MeaningbaseDrawer`, `MeaningbasePopup`, `MeaningbaseInline`), and zero-dependency `embed.js` with white-label theming, `postMessage` JWT handoff, and per-customer result caching. |
 | **MCP server** | A stateless MCP bridge so AI agents can query governed data with the same guard. |
 | **Portable models** | Import and export the business model as Ossie YAML. |
 
@@ -129,6 +129,31 @@ Open <http://localhost:3000> and sign in with `MEANINGBASE_STUDIO_USER` / `MEANI
 The passenger data comes from the CC0 [`titanic` R package](https://cran.r-project.org/package=titanic),
 pinned to [this revision](https://github.com/paulhendricks/titanic/blob/53be2fd391100044594de004d559858077a10c43/inst/data-raw/train.csv).
 
+### Try customer access with the multi-tenant SaaS dataset
+
+Add `--profile saas` to the start command for a small invoicing app shared by four customer
+accounts (`acme`, `globex`, `initech`, `umbrella`), plus two tables customers must never see.
+
+1. Add a PostgreSQL source named `saas`:
+   ```text
+   postgresql://saas_reader:saas_readonly@saas:5432/saas
+   ```
+2. Generate the draft, check one answer in **Test questions**, and **Publish**.
+3. In **Customer access**, choose `account_id`, click **Use suggestions** and save. Expect four
+   tables filtered by customer, `invoice_lines` and `payments` filtered through `invoices`, `plans`
+   and `countries` shared, and `internal_account_notes` and `ops_audit_log` hidden.
+4. Share the suggested definitions, then **View as customer** and ask for counts of customers,
+   invoices, invoice lines, payments and support tickets, plus the paid invoice total:
+
+   | Customer | Customers | Invoices | Lines | Payments | Tickets | Paid total |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | acme | 40 | 212 | 544 | 148 | 52 | 556,680.89 |
+   | globex | 25 | 112 | 266 | 80 | 33 | 270,935.21 |
+   | initech | 12 | 58 | 143 | 39 | 13 | 149,374.26 |
+   | umbrella | 6 | 33 | 72 | 24 | 5 | 79,868.89 |
+
+In local development the database is also on `127.0.0.1:5434` (`docker compose up -d saas`).
+
 > The Studio listens on `127.0.0.1` only. For remote access, put an HTTPS reverse proxy or an
 > authenticated private tunnel in front of it.
 
@@ -178,15 +203,73 @@ All settings are documented in [`.env.example`](.env.example).
 
 ## Answer questions for your customers
 
-Your backend mints a short-lived token for one customer. Its claims fill the tenant filters you set
-under **Customer access** (the sample airline filters on `airline_org_id`):
+Create a workspace API key (`mb_live_...`) under **Settings → Workspace API keys**, then have your
+backend mint a short-lived token for the logged-in customer. Its claims fill the tenant filters you
+set under **Customer access** (the sample airline filters on `airline_org_id`):
 
 ```bash
 curl -X POST http://localhost:8000/v1/embed/tokens \
-  -H "Authorization: Bearer $MEANINGBASE_STUDIO_API_TOKEN" \
+  -H "Authorization: Bearer $MEANINGBASE_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"end_tenant_id": "acme", "claims": {"airline_org_id": "acme"}, "ttl_seconds": 3600}'
+  -d '{
+    "end_tenant_id": "acme",
+    "claims": {"airline_org_id": "acme"},
+    "allowed_channels": ["embed_ui", "ask_api"],
+    "ttl_seconds": 900
+  }'
 ```
+
+### Embed as a Slide-over Drawer, Floating Popup, or Inline Panel
+
+Drop the white-labeled chat straight into your SaaS app using `@meaningbase/react` (`packages/react`)
+or the zero-dependency script loader served from `/embed.js`. Tokens are passed via `postMessage`
+(never in query strings) and refreshed seamlessly via `onTokenExpired`:
+
+```tsx
+import { useState } from 'react'
+import { MeaningbaseDrawer } from '@meaningbase/react'
+
+export function AskAiButton({ embedToken, refreshEmbedToken }: Props) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>Ask AI</button>
+      <MeaningbaseDrawer
+        open={open}
+        onOpenChange={setOpen}
+        hostUrl="https://analytics.yourapp.com"
+        token={embedToken}
+        versionId="<published version id>"
+        theme="light"
+        accent="#059669"
+        hideSql
+        hideTrace
+        onTokenExpired={refreshEmbedToken}
+      />
+    </>
+  )
+}
+```
+
+Or in any non-React app with one script tag:
+
+```html
+<script src="https://analytics.yourapp.com/embed.js"></script>
+<script>
+  const drawer = Meaningbase.drawer({
+    token: embedToken,
+    versionId: "<published version id>",
+    accent: "#059669",
+    shortcut: "mod+k",
+    onTokenExpired: () => fetchFreshEmbedToken(),
+  });
+</script>
+```
+
+You can test the live Drawer, Popup, and Inline embeds—and copy customized snippets—directly from
+**Customer access → Embed in your app** in the Studio.
+
+### Direct API access
 
 Send the token as `X-Embed-Token` with each request:
 
@@ -199,8 +282,8 @@ curl -X POST http://localhost:8000/v1/ask \
 The examples use the local development API on `:8000`. The self-host stack keeps the API on the
 Compose network, so call it from a service on that network or route it through your authenticated
 gateway. With a customer token, only items and tables marked for customers are visible, and every
-table is rewritten to that customer's rows. **Customer access** in the Studio lets you preview exactly what a
-customer sees.
+table is rewritten to that customer's rows. **Customer access** in the Studio lets you preview
+exactly what a customer sees.
 
 ## Use it from AI agents (MCP)
 
@@ -257,11 +340,12 @@ workspace. Run
 ### Repository layout
 
 ```text
-apps/api   FastAPI service: connectors, ontology drafting and health, hybrid retrieval,
-           chat agent (PydanticAI capabilities), SQL guard, cache, audit, migrations
-apps/web   Studio: TanStack Start, React 19, Tailwind v4, Effect, AI SDK chat UI
-apps/mcp   Stateless MCP bridge
-sample-data  Airline (PostgreSQL + ClickHouse) and Titanic sample databases
+apps/api        FastAPI service: connectors, ontology drafting and health, hybrid retrieval,
+                chat agent (PydanticAI capabilities), SQL guard, cache, audit, migrations
+apps/web        Studio & frameless /embed app: TanStack Start, React 19, Tailwind v4, Effect, AI SDK
+apps/mcp        Stateless MCP bridge
+packages/react  @meaningbase/react drop-in embed components (Drawer, Popup, Inline)
+sample-data     Airline (PostgreSQL + ClickHouse), Titanic and multi-tenant SaaS sample databases
 ```
 
 ### Stack
@@ -271,9 +355,9 @@ React 19 · Vercel AI SDK · Tailwind CSS v4 · FastMCP
 
 ## Contributing
 
-Issues and pull requests are welcome. Before opening a pull request, run `just check`, and read
-[`AGENTS.md`](AGENTS.md) for the engineering rules, especially the security invariants: changes to
-the guard, cache or auth need tests for the failure paths, not just the happy path.
+Issues and pull requests are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup and
+verification steps, [`SECURITY.md`](SECURITY.md) for security reporting, and [`AGENTS.md`](AGENTS.md)
+for engineering rules and fail-closed security invariants.
 
 ## Status and license
 

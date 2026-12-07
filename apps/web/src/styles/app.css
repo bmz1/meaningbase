@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@custom-variant dark (&:where(.dark, .dark *));
 /* Fonts ship with the app (no font CDN), so self-hosted installs make no third-party requests. */
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/geist-mono';

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import logging
+import secrets
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Annotated, Any, Literal
@@ -16,18 +18,23 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
-from app.db.models import Workspace
+from app.db.models import Workspace, WorkspaceApiKey
 from app.db.session import AsyncSessionLocal
 
 __all__ = [
     "CurrentPrincipal",
     "DEV_WORKSPACE_ID",
+    "EmbedChannel",
     "EmbedTokenRequest",
     "EmbedTokenResponse",
     "InternalPrincipal",
     "Principal",
+    "WORKSPACE_API_KEY_PREFIX",
+    "generate_workspace_api_key",
     "get_current_principal",
+    "hash_workspace_api_key",
     "mint_embed_token",
+    "require_channel",
     "require_internal_principal",
     "verify_embed_token",
 ]
@@ -35,6 +42,29 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 DEV_WORKSPACE_ID = UUID("00000000-0000-4000-8000-000000000001")
+WORKSPACE_API_KEY_PREFIX = "mb_live_"
+
+
+def hash_workspace_api_key(raw_key: str) -> str:
+    """Return the SHA-256 hex digest stored in `workspace_api_keys.key_hash`."""
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def generate_workspace_api_key() -> tuple[str, str, str]:
+    """Generate `(plaintext_key, key_prefix, key_hash)` for a workspace server API key."""
+    plaintext = f"{WORKSPACE_API_KEY_PREFIX}{secrets.token_urlsafe(32)}"
+    return plaintext, plaintext[:16], hash_workspace_api_key(plaintext)
+
+
+def require_channel(principal: Principal, channel: EmbedChannel) -> None:
+    """Enforce `allowed_channels` fail-closed for B2B2B customer tokens."""
+    if principal.execution_mode != "b2b2b":
+        return
+    if channel not in principal.allowed_channels:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Customer token is not permitted on channel '{channel}'.",
+        )
 
 
 class Principal(BaseModel):
@@ -212,11 +242,43 @@ async def _verify_workos_jwt(token: str) -> Principal:
     )
 
 
+async def _verify_workspace_api_key(raw_key: str) -> Principal:
+    """Validate a `mb_live_...` server API key against `workspace_api_keys` (fail-closed)."""
+    key_hash = hash_workspace_api_key(raw_key)
+    try:
+        async with AsyncSessionLocal() as session:
+            row = await session.scalar(
+                select(WorkspaceApiKey).where(
+                    WorkspaceApiKey.key_hash == key_hash,
+                    WorkspaceApiKey.is_active.is_(True),
+                )
+            )
+    except (SQLAlchemyError, OSError) as exc:
+        logger.warning("Workspace API key lookup failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to verify workspace API key.",
+        ) from exc
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or revoked workspace API key.",
+        )
+    return Principal(
+        execution_mode="internal",
+        workspace_id=row.workspace_id,
+        workos_user_id=f"api_key:{row.key_prefix}",
+        workos_role="api_key",
+        claims={"role": "api_key"},
+    )
+
+
 async def get_current_principal(
     authorization: Annotated[str | None, Header()] = None,
     x_embed_token: Annotated[str | None, Header()] = None,
 ) -> Principal:
-    """Resolve either a B2B2B scoped JWT or an Internal WorkOS AuthKit session."""
+    """Resolve a B2B2B scoped JWT, Workspace API key, Studio token, or WorkOS AuthKit session."""
     if x_embed_token:
         return verify_embed_token(x_embed_token)
 
@@ -234,6 +296,9 @@ async def get_current_principal(
                 workos_role="owner",
                 claims={"role": "owner"},
             )
+
+        if raw_token.startswith(WORKSPACE_API_KEY_PREFIX):
+            return await _verify_workspace_api_key(raw_token)
 
         # Try B2B2B minted token first if issuer matches
         try:

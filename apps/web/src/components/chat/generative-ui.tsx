@@ -8,6 +8,7 @@ import {
   Code2,
   Copy,
   Database,
+  Download,
   Loader2,
   ShieldAlert,
   Sparkles,
@@ -103,7 +104,7 @@ export function InspectOntologyCard({
   if (state === 'input-streaming' || state === 'input-available') {
     return (
       <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-600" />
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
         <span>Checking which business definitions apply…</span>
       </div>
     )
@@ -215,17 +216,62 @@ export function TrustBadge({ trust }: { trust: AnswerTrust }) {
   )
 }
 
+function escapeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  const str =
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+      ? String(value)
+      : JSON.stringify(value)
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replaceAll('"', '""')}"`
+  }
+  return str
+}
+
+function downloadRowsAsCsv(
+  title: string,
+  columns: ReadonlyArray<string>,
+  rows: ReadonlyArray<Record<string, unknown>>,
+) {
+  const header = columns.map(escapeCsvCell).join(',')
+  const body = rows.map((row) => columns.map((col) => escapeCsvCell(row[col])).join(','))
+  const csv = [header, ...body].join('\r\n')
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const slug =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'query-results'
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${slug}.csv`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
 /** Result of a governed query: chart or KPI, table, SQL and details. */
 export function GovernedSqlResultCard({
   state,
   input,
   output,
   errorText,
+  hideSql = false,
+  hideDetails = hideSql,
+  compact = false,
 }: {
   state: string
   input?: Record<string, unknown>
   output?: ExecuteGovernedSqlOutput
   errorText?: string
+  hideSql?: boolean
+  hideDetails?: boolean
+  compact?: boolean
 }) {
   const [copied, setCopied] = useState(false)
 
@@ -277,10 +323,10 @@ export function GovernedSqlResultCard({
 
   const defaultTab = useMemo<'visual' | 'table' | 'sql' | 'provenance'>(() => {
     if (!output) return 'table'
-    if (output.status === 'sql_preview_only' || output.rows.length === 0) return 'sql'
+    if ((output.status === 'sql_preview_only' || output.rows.length === 0) && !hideSql) return 'sql'
     if (chartInfo.canChart || chartInfo.isKpi) return 'visual'
     return 'table'
-  }, [output, chartInfo.canChart, chartInfo.isKpi])
+  }, [output, chartInfo.canChart, chartInfo.isKpi, hideSql])
 
   // Null until the user picks a tab: the default depends on output, which arrives after mount.
   const [chosenTab, setActiveTab] = useState<'visual' | 'table' | 'sql' | 'provenance' | null>(null)
@@ -291,7 +337,7 @@ export function GovernedSqlResultCard({
     return (
       <div className="space-y-2 rounded-xl border border-border bg-card p-4 shadow-xs">
         <div className="flex items-center gap-2 text-xs font-medium">
-          <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />
           <span>{pendingTitle}…</span>
         </div>
         <p className="text-[11px] text-muted-foreground">
@@ -311,14 +357,14 @@ export function GovernedSqlResultCard({
 
   if (output.status === 'blocked') {
     return (
-      <div className="space-y-2.5 rounded-xl border border-red-200 bg-red-50/70 p-4 text-xs text-red-950">
-        <div className="flex items-center gap-2 font-semibold text-red-900">
+      <div className="space-y-2.5 rounded-xl border border-red-200 bg-red-50/70 p-4 text-xs text-red-950 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-200">
+        <div className="flex items-center gap-2 font-semibold text-red-900 dark:text-red-300">
           <ShieldAlert className="h-4 w-4 shrink-0" />
           <span>This query isn't allowed</span>
         </div>
-        <p className="text-red-900/90">{output.error}</p>
-        {output.generated_sql && (
-          <pre className="overflow-x-auto rounded-md border border-red-200 bg-white/80 p-2.5 font-mono text-[11px] text-red-950">
+        <p className="text-red-900/90 dark:text-red-200/90">{output.error}</p>
+        {!hideSql && output.generated_sql && (
+          <pre className="overflow-x-auto rounded-md border border-red-200 bg-white/80 p-2.5 font-mono text-[11px] text-red-950 dark:border-red-900/60 dark:bg-black/30 dark:text-red-100">
             {output.generated_sql}
           </pre>
         )}
@@ -376,94 +422,142 @@ export function GovernedSqlResultCard({
   }
 
   const effectiveTab =
-    activeTab === 'visual' && !chartInfo.canChart && !chartInfo.isKpi ? 'table' : activeTab
+    (activeTab === 'visual' && !chartInfo.canChart && !chartInfo.isKpi) ||
+    (activeTab === 'sql' && hideSql) ||
+    (activeTab === 'provenance' && hideDetails)
+      ? 'table'
+      : activeTab
+
+  const tooltipStyle = {
+    borderRadius: '8px',
+    border: '1px solid var(--border)',
+    backgroundColor: 'var(--popover)',
+    color: 'var(--popover-foreground)',
+    fontSize: '12px',
+  }
 
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
       {/* Card Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold">{output.title || 'Query result'}</span>
+      <div
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30',
+          compact ? 'px-3 py-2' : 'px-4 py-2.5',
+        )}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="truncate text-xs font-semibold">{output.title || 'Query result'}</span>
           {output.trust && <TrustBadge trust={output.trust} />}
           <span className="text-[10px] text-muted-foreground">
             {output.rows.length.toLocaleString()} row{output.rows.length === 1 ? '' : 's'}
           </span>
         </div>
 
-        {/* Interactive View Switcher */}
-        <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5 text-[11px]">
-          {(chartInfo.canChart || chartInfo.isKpi) && (
+        {/* Interactive View Switcher + CSV Export */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5 text-[11px]">
+            {(chartInfo.canChart || chartInfo.isKpi) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('visual')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+                  effectiveTab === 'visual'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <BarChart3 className="h-3 w-3" />
+                {chartInfo.isKpi ? 'KPI' : 'Chart'}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setActiveTab('visual')}
+              onClick={() => setActiveTab('table')}
               className={cn(
                 'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
-                effectiveTab === 'visual'
+                effectiveTab === 'table'
                   ? 'bg-primary text-primary-foreground'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              <BarChart3 className="h-3 w-3" />
-              {chartInfo.isKpi ? 'KPI' : 'Chart'}
+              <Table2 className="h-3 w-3" />
+              Table
+            </button>
+            {!hideSql && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('sql')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+                  effectiveTab === 'sql'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Code2 className="h-3 w-3" />
+                SQL
+              </button>
+            )}
+            {!hideDetails && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('provenance')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
+                  effectiveTab === 'provenance'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Sparkles className="h-3 w-3" />
+                Details
+              </button>
+            )}
+          </div>
+          {output.rows.length > 0 && (
+            <button
+              type="button"
+              title="Export CSV"
+              aria-label="Export CSV"
+              onClick={() =>
+                downloadRowsAsCsv(output.title || 'query-results', output.columns, output.rows)
+              }
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Download className="h-3 w-3" />
+              {!compact && <span>CSV</span>}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setActiveTab('table')}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
-              effectiveTab === 'table'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Table2 className="h-3 w-3" />
-            Table
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('sql')}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
-              effectiveTab === 'sql'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Code2 className="h-3 w-3" />
-            SQL
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('provenance')}
-            className={cn(
-              'inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors',
-              effectiveTab === 'provenance'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <Sparkles className="h-3 w-3" />
-            Details
-          </button>
         </div>
       </div>
 
       {/* Optional Note */}
       {output.note && (
-        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-[11px] text-amber-900">
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-[11px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
           {output.note}
         </div>
       )}
 
       {/* Body */}
-      <div className="p-4">
+      <div className={compact ? 'p-3' : 'p-4'}>
         {effectiveTab === 'visual' && chartInfo.isKpi && output.rows[0] && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className={cn('grid gap-3', compact ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3')}>
             {output.columns.map((col) => (
-              <div key={col} className="rounded-lg border border-border bg-muted/20 p-4">
-                <p className="text-xs text-muted-foreground">{humanizeColumn(col)}</p>
-                <p className="mt-1.5 text-2xl font-bold tracking-tight tabular-nums">
+              <div
+                key={col}
+                className={cn(
+                  'rounded-lg border border-border bg-muted/20',
+                  compact ? 'p-3' : 'p-4',
+                )}
+              >
+                <p className="truncate text-xs text-muted-foreground">{humanizeColumn(col)}</p>
+                <p
+                  className={cn(
+                    'mt-1 font-bold tracking-tight tabular-nums',
+                    compact ? 'text-xl' : 'text-2xl',
+                  )}
+                >
                   {formatValue(col, output.rows[0][col])}
                 </p>
               </div>
@@ -472,17 +566,13 @@ export function GovernedSqlResultCard({
         )}
 
         {effectiveTab === 'visual' && !chartInfo.isKpi && chartInfo.canChart && (
-          <div className="h-64 w-full">
+          <div className={cn('w-full', compact ? 'h-52' : 'h-64')}>
             <ResponsiveContainer width="100%" height="100%">
               {showPie ? (
                 <PieChart>
                   <Tooltip
                     formatter={(value) => formatValue(measureKey, value)}
-                    contentStyle={{
-                      borderRadius: '8px',
-                      border: '1px solid var(--border)',
-                      fontSize: '12px',
-                    }}
+                    contentStyle={tooltipStyle}
                   />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
                   <Pie
@@ -505,19 +595,15 @@ export function GovernedSqlResultCard({
                   margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                  <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
+                  <XAxis
+                    dataKey={chartInfo.xKey}
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                  />
                   <YAxis
-                    tick={{ fontSize: 11 }}
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
                     tickFormatter={(value: number) => formatNumber(chartInfo.yKeys[0] ?? '', value)}
                   />
-                  <Tooltip
-                    formatter={tooltipFormatter}
-                    contentStyle={{
-                      borderRadius: '8px',
-                      border: '1px solid var(--border)',
-                      fontSize: '12px',
-                    }}
-                  />
+                  <Tooltip formatter={tooltipFormatter} contentStyle={tooltipStyle} />
                   {plotted.length > 1 && (
                     <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
                   )}
@@ -539,19 +625,15 @@ export function GovernedSqlResultCard({
                   margin={{ top: 8, right: 16, left: 0, bottom: 8 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                  <XAxis dataKey={chartInfo.xKey} tick={{ fontSize: 11 }} />
+                  <XAxis
+                    dataKey={chartInfo.xKey}
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                  />
                   <YAxis
-                    tick={{ fontSize: 11 }}
+                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
                     tickFormatter={(value: number) => formatNumber(chartInfo.yKeys[0] ?? '', value)}
                   />
-                  <Tooltip
-                    formatter={tooltipFormatter}
-                    contentStyle={{
-                      borderRadius: '8px',
-                      border: '1px solid var(--border)',
-                      fontSize: '12px',
-                    }}
-                  />
+                  <Tooltip formatter={tooltipFormatter} contentStyle={tooltipStyle} />
                   {plotted.length > 1 && (
                     <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
                   )}

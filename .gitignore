@@ -6,6 +6,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+coverage/
+.coverage
 
 # Build outputs
 dist/
@@ -17,13 +19,14 @@ apps/web/src/routeTree.gen.ts
 
 # Environment & secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.self-host.example
+*.pem
+*.key
 
 # OS & editor
 .DS_Store
 .idea/
 .vscode/
 *.log
-
-.env.self-host

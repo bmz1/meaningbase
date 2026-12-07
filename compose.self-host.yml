@@ -32,6 +32,22 @@ services:
       timeout: 5s
       retries: 12
 
+  saas:
+    profiles: [saas]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: saas_admin
+      POSTGRES_PASSWORD: saas_fixture_admin
+      POSTGRES_DB: saas
+    volumes:
+      - saas_pg_data:/var/lib/postgresql/data
+      - ./sample-data/saas/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=saas_readonly psql -h 127.0.0.1 -U saas_reader -d saas -tAc 'SELECT count(*) FROM saas.accounts' | grep -qx 4"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   valkey:
     image: valkey/valkey:8-alpine
     command: ["valkey-server", "--appendonly", "yes"]
@@ -106,3 +122,4 @@ volumes:
   onto_metadata:
   onto_cache:
   titanic_pg_data:
+  saas_pg_data:

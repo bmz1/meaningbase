@@ -411,6 +411,9 @@ class AnswerFeedback(Base):
     end_tenant_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     end_user_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     rating: Mapped[str] = mapped_column(String(8), nullable=False)  # up | down
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="open", server_default="open"
+    )  # open | resolved
     question: Mapped[str] = mapped_column(Text, nullable=False)
     sql: Mapped[str | None] = mapped_column(Text, nullable=True)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)

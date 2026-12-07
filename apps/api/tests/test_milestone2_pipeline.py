@@ -92,6 +92,51 @@ def test_dsn_fernet_encryption_roundtrip() -> None:
     assert decrypt_secret(cipher) == dsn
 
 
+def test_propose_tenant_policy_uses_one_customer_column_across_tables() -> None:
+    def table(name: str, *cols: str, fks: list[ForeignKeyInfo] | None = None) -> ProfiledTable:
+        return ProfiledTable(
+            schema_name="saas",
+            table_name=name,
+            columns=[
+                ProfiledColumn(
+                    column_name=col,
+                    data_type="text",
+                    is_primary_key=index == 0,
+                    is_candidate_tenant_field=col.endswith(("account_id", "customer_id")),
+                )
+                for index, col in enumerate(cols)
+            ],
+            foreign_keys=fks or [],
+        )
+
+    profile = SchemaProfileResult(
+        dialect="postgres",
+        tables=[
+            table("accounts", "account_id", "name"),
+            # customer_id comes first here; a per-table pick would key customers by it.
+            table("customers", "customer_id", "account_id", "name"),
+            table("invoices", "invoice_id", "account_id", "customer_id"),
+            table(
+                "payments",
+                "payment_id",
+                "invoice_id",
+                fks=[ForeignKeyInfo(from_column="invoice_id", to_table="invoices", to_column="invoice_id")],
+            ),
+            table("internal_notes", "note_id", "customer_id"),
+            table("internal_flags", "flag_id", "customer_id"),
+        ],
+    )
+    policy, _ = propose_tenant_policy(profile)
+
+    assert policy.required_claims == ["account_id"]
+    for name in ("accounts", "customers", "invoices"):
+        assert policy.tables[name].mode == "direct"
+        assert [f.claim for f in policy.tables[name].filters] == ["account_id"]
+    assert policy.tables["payments"].mode == "inherited"
+    # Internal tables neither get a filter nor vote for the customer column.
+    assert policy.tables["internal_notes"].mode == "blocked"
+
+
 def test_propose_tenant_policy_detects_all_four_modes_and_feeds_sql_guard() -> None:
     profile = _sample_pg_profile()
     policy, audiences = propose_tenant_policy(profile)
