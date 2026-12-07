@@ -22,13 +22,9 @@ from pydantic import BaseModel, Field
 
 from app.auth.security import Principal
 from app.config import get_settings
-from app.connectors.base import DatabaseConnector
-from app.connectors.clickhouse import ClickHouseConnector
-from app.connectors.postgres import PostgresConnector
 from app.llm.decisions import DecisionEngine, DecisionGateResult
-from app.llm.providers import LlmClient
 from app.llm.reranking import OpenRouterReranker
-from app.ontology.demo_airline import get_demo_airline_policy
+from app.sql_engine.ask_target import AskTarget
 from app.sql_engine.cache import (
     CachedQueryResult,
     CachedSqlTemplate,
@@ -39,29 +35,20 @@ from app.sql_engine.guard import (
     Dialect,
     GuardedSqlResult,
     SqlGuardError,
-    TenantPolicySpec,
     guard_and_rewrite_sql,
 )
-from app.sql_engine.retriever import RetrievedOntologyContext, build_demo_retrieval_context
+from app.sql_engine.synthesis import SqlSynthesizer, SynthesisResult
 
 __all__ = [
     "AskProvenance",
     "AskResponse",
     "PipelineEvent",
-    "SynthesizedSql",
     "execute_governed_ask_events",
     "run_governed_ask",
     "stream_governed_ask",
 ]
 
 logger = logging.getLogger(__name__)
-
-
-class SynthesizedSql(BaseModel):
-    sql: str
-    explanation: str
-    concepts_used: list[str] = Field(default_factory=list)
-    rules_used: list[str] = Field(default_factory=list)
 
 
 class AskProvenance(BaseModel):
@@ -73,6 +60,7 @@ class AskProvenance(BaseModel):
     target_dialect: Dialect
     concepts_considered: list[str] = Field(default_factory=list)
     rules_applied: list[str] = Field(default_factory=list)
+    golden_examples_used: list[str] = Field(default_factory=list)
     candidate_scores: dict[str, float] = Field(default_factory=dict)
     scoped_tables: list[str] = Field(default_factory=list)
     bound_params: dict[str, Any] = Field(default_factory=dict)
@@ -101,121 +89,6 @@ class PipelineEvent:
     response: AskResponse | None = None
 
 
-def _synthesize_demo_sql_offline(
-    question: str,
-    dialect: Dialect,
-) -> SynthesizedSql:
-    """Deterministic fallback synthesizer for local zero-key testing of whiteboard queries."""
-    q = question.lower()
-
-    if any(k in q for k in ("mrr", "margin", "billing", "infra cost")):
-        return SynthesizedSql(
-            sql=(
-                "SELECT airline_org_id, billing_month, platform_mrr_usd, infra_cost_usd, "
-                "(platform_mrr_usd - infra_cost_usd) AS gross_margin_usd "
-                "FROM internal_billing ORDER BY gross_margin_usd DESC"
-            ),
-            explanation=(
-                "Computed SaaS platform gross margin using the internal_only Platform MRR & Margin concept."
-            ),
-            concepts_used=["Platform MRR & Margin"],
-            rules_used=[],
-        )
-
-    if dialect == "clickhouse" or any(k in q for k in ("delay", "weather", "atc", "deicing")):
-        return SynthesizedSql(
-            sql=(
-                "SELECT delay_reason, count() AS event_count, round(avg(delay_minutes), 1) AS avg_delay_min "
-                "FROM flight_delay_events "
-                "GROUP BY delay_reason "
-                "ORDER BY avg_delay_min DESC"
-            ),
-            explanation=(
-                "Aggregated ClickHouse Flight Delay Events by delay_reason using Average Flight Delay Minutes."
-            ),
-            concepts_used=["Flight Delay Event"],
-            rules_used=[],
-        )
-
-    # Default: Whiteboard signature query ("What first class bookings have at-risk connections?")
-    return SynthesizedSql(
-        sql=(
-            "SELECT b.booking_ref, p.full_name, f1.flight_number AS leg1, f2.flight_number AS leg2, "
-            "f1.dest_airport AS hub, "
-            "ROUND(EXTRACT(EPOCH FROM (f2.departure_time - f1.arrival_time)) / 60) AS connection_minutes, "
-            "a.min_connection_minutes "
-            "FROM tbl_booking b "
-            "JOIN tbl_passenger p ON p.id = b.passenger_id "
-            "JOIN tbl_booking_segments s1 ON s1.booking_id = b.id AND s1.segment_order = 1 "
-            "JOIN tbl_booking_segments s2 ON s2.booking_id = b.id AND s2.segment_order = 2 "
-            "JOIN tbl_flight f1 ON f1.id = s1.flight_id "
-            "JOIN tbl_flight f2 ON f2.id = s2.flight_id "
-            "JOIN ref_airports a ON a.airport_code = f1.dest_airport "
-            "WHERE b.cabin_class = 'FIRST' "
-            "AND EXTRACT(EPOCH FROM (f2.departure_time - f1.arrival_time)) / 60 < a.min_connection_minutes"
-        ),
-        explanation=(
-            "Expanded 'First Class Booking' (cabin_class = 'FIRST') and applied the certified "
-            "'At-Risk Connection' rule comparing segment transfer time against airport min_connection_minutes."
-        ),
-        concepts_used=["First Class Booking", "Booking", "Flight", "Passenger"],
-        rules_used=["At-Risk Connection"],
-    )
-
-
-async def _synthesize_sql_with_llm(
-    question: str,
-    dialect: Dialect,
-    context: RetrievedOntologyContext,
-    selected_ids: set[str],
-    llm_client: LlmClient,
-) -> SynthesizedSql:
-    system_prompt = (
-        f"You are a precision {dialect.upper()} Text-to-SQL engine.\n"
-        "Generate a single read-only SELECT statement strictly grounded in the provided "
-        "the selected model concepts, subtype filters, SQL attributes, business rules, and joins.\n"
-        "Do NOT invent tables or columns outside the ontology."
-    )
-
-    focused_concepts = [
-        c for c in context.concepts_detail if not selected_ids or c["id"] in selected_ids
-    ] or context.concepts_detail
-    focused_rules = [
-        r for r in context.rules_detail if not selected_ids or r["id"] in selected_ids
-    ] or context.rules_detail
-    focused_metrics = [
-        m for m in context.metrics_detail if not selected_ids or m["id"] in selected_ids
-    ] or context.metrics_detail
-
-    prompt = (
-        f"Question: {question}\n"
-        f"Target Dialect: {dialect}\n\n"
-        f"Concepts:\n{focused_concepts}\n\n"
-        f"Physical tables and column types:\n{context.table_columns}\n\n"
-        f"Business Rules:\n{focused_rules}\n\n"
-        f"Certified Metrics:\n{focused_metrics}\n\n"
-        f"Verified Relationships:\n{context.relationships_detail}\n"
-    )
-    return await llm_client.generate_structured(
-        output_type=SynthesizedSql,
-        system_prompt=system_prompt,
-        user_prompt=prompt,
-    )
-
-
-def _build_default_sample_connector(dialect: Dialect) -> DatabaseConnector:
-    settings = get_settings()
-    if dialect == "postgres":
-        return PostgresConnector(dsn=settings.sample_postgres_dsn)
-    return ClickHouseConnector(
-        host=settings.sample_clickhouse_host,
-        port=settings.sample_clickhouse_port,
-        username=settings.sample_clickhouse_user,
-        password=settings.sample_clickhouse_password.get_secret_value(),
-        database=settings.sample_clickhouse_database,
-    )
-
-
 def _serialize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -234,24 +107,21 @@ async def execute_governed_ask_events(
     *,
     question: str,
     principal: Principal,
+    target: AskTarget,
+    synthesizer: SqlSynthesizer,
     dialect_override: Dialect | None = None,
     execute_query: bool = True,
-    context: RetrievedOntologyContext | None = None,
-    policy_override: TenantPolicySpec | None = None,
     decision_model_override: str | None = None,
-    ontology_version_key: str = "demo-v1",
     use_cache: bool = True,
     cache_client: TwoTierSemanticCache | None = None,
-    llm_client: LlmClient | None = None,
     decision_engine: DecisionEngine | None = None,
     reranker: OpenRouterReranker | None = None,
-    connector: DatabaseConnector | None = None,
     emit_text_deltas: bool = False,
 ) -> AsyncIterator[PipelineEvent]:
     """Single source-of-truth governed Text-to-SQL pipeline emitting progressive events."""
     t0 = time.perf_counter()
     active_cache = cache_client or semantic_cache
-    active_llm = llm_client or LlmClient("sql_gen")
+    ontology_version_key = target.version_key
     active_decision = decision_engine or DecisionEngine(model=decision_model_override)
 
     # Step 1: Ontology Retrieval
@@ -265,7 +135,7 @@ async def execute_governed_ask_events(
             "detail": f"Scoping concepts for {principal.execution_mode} mode…",
         },
     )
-    onto_ctx = context or build_demo_retrieval_context(principal.execution_mode)
+    onto_ctx = target.context
     yield PipelineEvent(
         "part",
         {
@@ -342,22 +212,14 @@ async def execute_governed_ask_events(
         gate.answerability in ("missing_definition", "ambiguous")
         and not gate.relevant_candidate_ids
     )
-    demo_question = question.lower().replace("-", " ")
-    has_demo_query = any(
-        term in demo_question
-        for term in ("mrr", "margin", "billing", "infra cost", "delay", "weather", "atc", "deicing")
-    ) or ("first class" in demo_question and "connection" in demo_question)
-    unsupported_demo = context is None and not active_llm.is_configured and not has_demo_query
-    provider_unavailable = context is not None and not active_llm.is_configured
-    if not gate.is_safe_read_intent or no_match or provider_unavailable or unsupported_demo:
+    unavailable_reason = synthesizer.unavailable_reason(question)
+    if not gate.is_safe_read_intent or no_match or unavailable_reason is not None:
         status_val: Literal["blocked", "unanswerable"] = "unanswerable"
         if not gate.is_safe_read_intent:
             status_val = "blocked"
             msg = "This request was blocked by the read-only safety check."
-        elif provider_unavailable:
-            msg = "SQL generation is unavailable. Check the generation provider in Settings."
-        elif unsupported_demo:
-            msg = "Try one of the sample questions or connect your own data source."
+        elif unavailable_reason is not None:
+            msg = unavailable_reason
         else:
             msg = "This model could not match the question to a business definition. Try a more specific question."
         if emit_text_deltas:
@@ -390,7 +252,7 @@ async def execute_governed_ask_events(
             "id": "sql_gen",
             "title": f"Synthesize & Guard {target_dialect.upper()} SQL",
             "state": "running",
-            "detail": f"Checking Tier-1 template cache & synthesizing via {active_llm.model_slug}…",
+            "detail": f"Checking Tier-1 template cache & synthesizing via {synthesizer.model_slug}…",
         },
     )
     cache_tier: Literal["miss", "template", "result"] = "miss"
@@ -409,20 +271,18 @@ async def execute_governed_ask_events(
 
     if cached_tpl is not None:
         cache_tier = "template"
-        synth = SynthesizedSql(
+        synth = SynthesisResult(
             sql=cached_tpl.sql,
             explanation=cached_tpl.explanation,
             concepts_used=cached_tpl.concepts_used,
             rules_used=cached_tpl.rules_used,
         )
-    elif active_llm.is_configured:
-        synth = await _synthesize_sql_with_llm(
-            question, target_dialect, onto_ctx, set(gate.relevant_candidate_ids), active_llm
-        )
     else:
-        synth = _synthesize_demo_sql_offline(question, target_dialect)
+        synth = await synthesizer.synthesize(
+            question, target_dialect, onto_ctx, set(gate.relevant_candidate_ids)
+        )
 
-    policy = policy_override or get_demo_airline_policy(target_dialect)
+    policy = target.policy_for(target_dialect)
     try:
         guarded: GuardedSqlResult = guard_and_rewrite_sql(
             synth.sql,
@@ -462,6 +322,7 @@ async def execute_governed_ask_events(
                 target_dialect=target_dialect,
                 concepts_considered=synth.concepts_used,
                 rules_applied=synth.rules_used,
+                golden_examples_used=synth.golden_examples_used,
                 candidate_scores=gate.candidate_scores,
                 execution_ms=int((time.perf_counter() - t0) * 1000),
                 cache_tier=cache_tier,
@@ -536,7 +397,7 @@ async def execute_governed_ask_events(
             exec_detail = f"Tier-2 cache hit ({len(rows)} rows)"
         else:
             settings = get_settings()
-            active_connector = connector or _build_default_sample_connector(target_dialect)
+            active_connector = target.connector_for(target_dialect)
             try:
                 columns, raw_rows = await active_connector.execute_readonly(
                     guarded.guarded_sql,
@@ -602,6 +463,7 @@ async def execute_governed_ask_events(
             target_dialect=target_dialect,
             concepts_considered=synth.concepts_used,
             rules_applied=synth.rules_used,
+            golden_examples_used=synth.golden_examples_used,
             candidate_scores=gate.candidate_scores,
             scoped_tables=guarded.scoped_tables,
             bound_params=guarded.bound_params,
@@ -617,36 +479,30 @@ async def run_governed_ask(
     *,
     question: str,
     principal: Principal,
+    target: AskTarget,
+    synthesizer: SqlSynthesizer,
     dialect_override: Dialect | None = None,
     execute_query: bool = True,
-    context: RetrievedOntologyContext | None = None,
-    policy_override: TenantPolicySpec | None = None,
     decision_model_override: str | None = None,
-    ontology_version_key: str = "demo-v1",
     use_cache: bool = True,
     cache_client: TwoTierSemanticCache | None = None,
-    llm_client: LlmClient | None = None,
     decision_engine: DecisionEngine | None = None,
     reranker: OpenRouterReranker | None = None,
-    connector: DatabaseConnector | None = None,
 ) -> AskResponse:
     """Execute governed Text-to-SQL pipeline and return the final `AskResponse`."""
     final_response: AskResponse | None = None
     async for evt in execute_governed_ask_events(
         question=question,
         principal=principal,
+        target=target,
+        synthesizer=synthesizer,
         dialect_override=dialect_override,
         execute_query=execute_query,
-        context=context,
-        policy_override=policy_override,
         decision_model_override=decision_model_override,
-        ontology_version_key=ontology_version_key,
         use_cache=use_cache,
         cache_client=cache_client,
-        llm_client=llm_client,
         decision_engine=decision_engine,
         reranker=reranker,
-        connector=connector,
         emit_text_deltas=False,
     ):
         if evt.response is not None:
@@ -661,36 +517,30 @@ async def stream_governed_ask(
     *,
     question: str,
     principal: Principal,
+    target: AskTarget,
+    synthesizer: SqlSynthesizer,
     dialect_override: Dialect | None = None,
     execute_query: bool = True,
-    context: RetrievedOntologyContext | None = None,
-    policy_override: TenantPolicySpec | None = None,
     decision_model_override: str | None = None,
-    ontology_version_key: str = "demo-v1",
     use_cache: bool = True,
     cache_client: TwoTierSemanticCache | None = None,
-    llm_client: LlmClient | None = None,
     decision_engine: DecisionEngine | None = None,
     reranker: OpenRouterReranker | None = None,
-    connector: DatabaseConnector | None = None,
     on_complete: Callable[[AskResponse], Awaitable[None]] | None = None,
 ) -> AsyncIterator[str]:
     """Stream progressive message parts (tool traces + text deltas + complete) over SSE."""
     async for evt in execute_governed_ask_events(
         question=question,
         principal=principal,
+        target=target,
+        synthesizer=synthesizer,
         dialect_override=dialect_override,
         execute_query=execute_query,
-        context=context,
-        policy_override=policy_override,
         decision_model_override=decision_model_override,
-        ontology_version_key=ontology_version_key,
         use_cache=use_cache,
         cache_client=cache_client,
-        llm_client=llm_client,
         decision_engine=decision_engine,
         reranker=reranker,
-        connector=connector,
         emit_text_deltas=True,
     ):
         if evt.response is not None and on_complete is not None:

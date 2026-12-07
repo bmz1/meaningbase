@@ -40,6 +40,7 @@ from app.ontology.service import resolve_concept_hierarchy_ids
 from app.resilience import is_transient_llm_error, post_json_with_retry, run_with_transient_retry
 from app.sql_engine.ask_pipeline import run_governed_ask
 from app.sql_engine.cache import CachedQueryResult, CachedSqlTemplate, TwoTierSemanticCache
+from app.sql_engine.demo_target import DemoAirlineSqlSynthesizer, build_demo_ask_target
 from app.sql_engine.guard import (
     SqlGuardError,
     TableIsolationRule,
@@ -529,9 +530,10 @@ async def test_ask_pipeline_executes_against_injected_connector() -> None:
     res = await run_governed_ask(
         question="What first class bookings have at-risk connections?",
         principal=principal,
+        target=build_demo_ask_target("b2b2b", connector=_FakeConnector()),
+        synthesizer=DemoAirlineSqlSynthesizer(),
         execute_query=True,
         cache_client=TwoTierSemanticCache(enable_redis=False),
-        connector=_FakeConnector(),
     )
     assert res.status == "answered"
     assert res.rows == [{"booking_ref": "BOOK-skyline_air"}]

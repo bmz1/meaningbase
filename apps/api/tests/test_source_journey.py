@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from app.api import ask_routes
+from app.api import ask_routes, ask_targets
 from app.auth.security import DEV_WORKSPACE_ID
 from app.db.models import DataSource, OntologyVersion, Workspace
 from app.db.session import get_db
@@ -18,9 +18,9 @@ from app.llm import decisions, openrouter_catalog
 from app.llm.decisions import DecisionProviderName, OntologyCandidate, OpenRouterDecisionProvider
 from app.llm.reranking import OpenRouterReranker
 from app.main import app
-from app.sql_engine.ask_pipeline import SynthesizedSql
 from app.sql_engine.guard import TableIsolationRule, TenantPolicySpec, guard_and_rewrite_sql
 from app.sql_engine.retriever import RetrievedOntologyContext
+from app.sql_engine.synthesis import SynthesizedSql
 
 
 class _SourceConnector:
@@ -92,8 +92,15 @@ async def test_ask_resolves_each_source_dialect_connector_and_model(
         assert workspace_id == DEV_WORKSPACE_ID
 
     async def retrieve(
-        db: FakeSession, version_id: UUID, *, execution_mode: str, source_id: UUID
+        db: FakeSession,
+        version_id: UUID,
+        *,
+        execution_mode: str,
+        source_id: UUID,
+        question: str | None,
+        embedding_client: object,
     ) -> RetrievedOntologyContext:
+        assert question == "How many orders were placed?"
         version = records[version_id]
         source = records[source_id]
         assert isinstance(version, OntologyVersion) and version.data_source_id == source_id
@@ -154,12 +161,12 @@ async def test_ask_resolves_each_source_dialect_connector_and_model(
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(decision_request))
     monkeypatch.setattr(decisions, "build_decision_provider", decision_provider)
     monkeypatch.setitem(app.dependency_overrides, get_db, session)
-    monkeypatch.setattr(ask_routes, "set_workspace_rls_context", set_scope)
-    monkeypatch.setattr(ask_routes, "retrieve_ontology_context_from_db", retrieve)
-    monkeypatch.setattr(ask_routes, "build_connector", _SourceConnector)
-    monkeypatch.setattr(ask_routes, "LlmClient", _GenerationProvider)
+    monkeypatch.setattr(ask_targets, "set_workspace_rls_context", set_scope)
+    monkeypatch.setattr(ask_targets, "retrieve_ontology_context_from_db", retrieve)
+    monkeypatch.setattr(ask_targets, "build_connector", _SourceConnector)
+    monkeypatch.setattr(ask_targets, "LlmClient", _GenerationProvider)
     monkeypatch.setattr(
-        ask_routes,
+        ask_targets,
         "OpenRouterReranker",
         lambda model, key: OpenRouterReranker(model, "test-key", http_client=mock_client),
     )

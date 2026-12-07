@@ -75,6 +75,11 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 1024
     embedding_provider: Literal["gemini", "openrouter", "openai"] = "gemini"
 
+    # Ontology retrieval: hybrid search seeds, subgraph pruning, and verified few-shot examples
+    retrieval_top_k: int = Field(default=12, ge=1, le=200)
+    retrieval_prune_min_items: int = Field(default=40, ge=1, le=100000)
+    golden_examples_k: int = Field(default=3, ge=0, le=20)
+
     # SQL Execution Guardrails
     default_query_row_limit: int = Field(default=500, ge=1, le=50000)
     max_query_row_limit: int = Field(default=5000, ge=1, le=100000)

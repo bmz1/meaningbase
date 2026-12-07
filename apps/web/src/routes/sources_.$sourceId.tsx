@@ -2,6 +2,7 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { ArrowRight, Check, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { OntologyChat } from '~/components/chat/chat'
+import { VercelChat } from '~/components/chat/vercel-chat'
 import { CustomerAccess } from '~/components/sources/customer-access'
 import { SourceModel } from '~/components/sources/source-model'
 import { Badge } from '~/components/ui/badge'
@@ -257,7 +258,7 @@ function SourceDashboard({
       )}
       {view === 'ask' &&
         (published ? (
-          <SourceAsk key={published.id} source={source} version={published} />
+          <SourceAsk key={published.id} source={source} version={published} conversational />
         ) : (
           <p className="rounded-lg border p-5 text-sm">
             Publish a business model for {source.name} to start asking questions.
@@ -273,10 +274,13 @@ function SourceAsk({
   source,
   version,
   onAnswered,
+  conversational = false,
 }: {
   source: DataSourceItem
   version: Version
   onAnswered?: (response: AskResponse) => void
+  /** Multi-turn agent chat; single-question mode is kept for testing drafts and saving examples. */
+  conversational?: boolean
 }) {
   const [starters, setStarters] = useState<string[]>([])
   useEffect(() => {
@@ -300,12 +304,19 @@ function SourceAsk({
     }
   }, [source.id, version.id])
 
+  const sourceLabel = `${source.name} · ${version.status === 'published' ? 'Published' : 'Draft'} v${version.version_num}`
+
+  if (conversational)
+    return (
+      <VercelChat versionId={version.id} sourceLabel={sourceLabel} starterQuestions={starters} />
+    )
+
   return (
     <OntologyChat
       mode="internal"
       versionId={version.id}
       starterQuestions={starters}
-      sourceLabel={`${source.name} · ${version.status === 'published' ? 'Published' : 'Draft'} v${version.version_num}`}
+      sourceLabel={sourceLabel}
       onAnswered={onAnswered}
     />
   )

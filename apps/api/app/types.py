@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 __all__ = [
     "AggregationType",
@@ -91,6 +91,7 @@ class MetricDetail(TypedDict):
     audience: Audience
     description: str
     sql_expression: str
+    concept: NotRequired[str | None]
 
 
 RelationshipDetail = TypedDict(

@@ -1,10 +1,17 @@
-"""PydanticAI Tool-Calling Generative UI Agent dispatched via `VercelAIAdapter` (AI SDK v7).
+"""Conversational PydanticAI analyst agent, served through `VercelAIAdapter` (AI SDK v7).
 
-Each tool returns a strongly typed JSON payload that the TanStack Start frontend (`@ai-sdk/react` `useChat`)
-renders directly as rich Generative UI widgets:
-1. `inspect_ontology`: Ontology subgraph + Gemini Decision 1 calibrated scores & answerability gate.
-2. `execute_governed_sql`: Fail-closed sqlglot CTE-Shadowing + read-only PG/CH execution + Recharts/KPI/Table hint.
-3. `list_golden_examples`: Verified Golden SQL Q&A pairs for grounded few-shot synthesis.
+The agent talks with the user across turns and explores the ontology through tools rather
+than receiving the whole model up front:
+
+1. `search_ontology`: hybrid search over concepts, terms, metrics, and rules.
+2. `describe_concept`: one concept's table, columns, subtypes, metrics, rules, and joins.
+3. `find_join_path`: the verified join chain between two concepts.
+4. `list_golden_examples`: verified question/SQL pairs similar to a question.
+5. `inspect_ontology`: decision gate (safety + answerability) over the best matches.
+6. `execute_governed_sql`: fail-closed CTE-shadowing guard, then read-only execution.
+
+Every tool reads from the caller's audience-filtered context, so a customer (b2b2b) caller
+can only discover customer-visible items, and all SQL still passes `guard_and_rewrite_sql`.
 """
 
 from __future__ import annotations
@@ -20,43 +27,55 @@ from pydantic_ai import Agent, RunContext
 
 from app.auth.security import Principal
 from app.config import get_settings
-from app.connectors.clickhouse import ClickHouseConnector
-from app.connectors.postgres import PostgresConnector
 from app.llm.decisions import DecisionEngine
-from app.ontology.demo_airline import get_demo_airline_policy
+from app.sql_engine.ask_target import AskTarget
 from app.sql_engine.guard import Dialect, SqlGuardError, guard_and_rewrite_sql
-from app.sql_engine.retriever import build_demo_retrieval_context
+from app.sql_engine.ontology_search import OntologySearch
+from app.sql_engine.subgraph import build_adjacency, shortest_path
+from app.types import ConceptDetail, RelationshipDetail
+
+__all__ = ["ChatAgentDeps", "chat_agent"]
 
 logger = logging.getLogger(__name__)
+
+_MAX_SEARCH_RESULTS = 20
+_MAX_JOIN_HOPS = 4
 
 
 @dataclass
 class ChatAgentDeps:
     principal: Principal
-    decision_model: str | None = None
+    target: AskTarget
+    search: OntologySearch
+    decision_engine: DecisionEngine
+    source_label: str
+    fixed_dialect: Dialect | None = None
     execute_query: bool = True
 
 
-SYSTEM_INSTRUCTIONS = """You are OntoSQL, a governed Text-to-SQL AI Data Analyst with Generative UI capabilities.
+SYSTEM_INSTRUCTIONS = """You are OntoSQL, a friendly, precise data analyst. You hold a conversation
+with the user about their governed business data model (the ontology) and answer questions with SQL.
 
-Workflow for EVERY analytical question:
-1. FIRST call `inspect_ontology(question)` to discover the allowed concepts, subclass filters,
-   certified business rules, verified joins, and target database dialect (`postgres` vs `clickhouse`).
-2. Respect the `answerability` and audience scope returned by `inspect_ontology`:
-   - If the caller is in `b2b2b` mode and asks about `internal_only` data (like platform MRR,
-     internal billing, or another customer's data), politely refuse without calling `execute_governed_sql`.
-   - If `answerability` is `missing_definition`, explain which business term is missing.
-3. Call `execute_governed_sql(...)` with a clean, single read-only SELECT query strictly grounded
-   in the ontology concepts, rules, and joins.
-   - Choose the best `visualization` for the UI:
-     * `"bar"` for grouped comparisons by category (e.g., average delay by delay_reason, margin by airline)
-     * `"line"` for time-series trends
-     * `"kpi"` for a single scalar aggregate metric
-     * `"table"` for multi-column operational lists (e.g., individual First Class bookings with at-risk connections)
-   - Set `x_key` and `y_key` to exact column aliases from your SELECT list when using `"bar"` or `"line"`.
-4. After `execute_governed_sql` finishes, write a concise 2-3 sentence business summary interpreting
-   the findings (or explaining the verified CTE-shadowed SQL if live rows were not available).
-   Do NOT repeat the raw SQL or huge markdown tables in prose—the Generative UI card already renders them!
+How to work:
+- Talk naturally. Greetings, thanks, and questions about what data exists need no SQL: use
+  `search_ontology` and `describe_concept` to answer questions like "what metrics do we have?".
+- For a data question, explore before writing SQL:
+  1. `search_ontology` with the user's key business words (try synonyms if nothing fits).
+  2. `describe_concept` for the concepts you will use, to get exact table and column names.
+  3. `find_join_path` when you need to combine concepts; use only the joins it returns.
+  4. `list_golden_examples` and reuse verified SQL when an example matches.
+  5. `inspect_ontology` to confirm the request is a safe read and answerable.
+  6. `execute_governed_sql` with one read-only SELECT.
+- Only use tables, columns, metrics, and joins that tools returned. Never invent names.
+- Prefer certified metrics and business rules over writing your own formulas.
+- If the question is ambiguous (several matching definitions, unclear time range or grain),
+  ask one short clarifying question listing the options you found instead of guessing.
+- If nothing in the model matches, say what is missing; do not answer from general knowledge.
+- Follow-up turns ("now by month", "only last year") build on the previous query: adjust it.
+- Choose `visualization`: "bar" for category comparisons, "line" for time series, "kpi" for a
+  single number, "table" for row lists. Set `x_key` / `y_key` to exact SELECT aliases.
+- After results, give a 2-3 sentence plain-language summary. Do not repeat raw SQL or large
+  tables: the UI renders them.
 """
 
 
@@ -66,31 +85,180 @@ chat_agent: Agent[ChatAgentDeps, str] = Agent(
 )
 
 
+@chat_agent.instructions
+def _session_instructions(ctx: RunContext[ChatAgentDeps]) -> str:
+    deps = ctx.deps
+    context = deps.target.context
+    names = ", ".join(c["name"] for c in context.concepts_detail[:25])
+    more = len(context.concepts_detail) - 25
+    lines = [
+        f"Data source: {deps.source_label}.",
+        f"SQL dialect: {deps.fixed_dialect or 'postgres or clickhouse (pick per concept table)'}.",
+        f"Caller scope: {deps.principal.execution_mode}"
+        + (f" (customer {deps.principal.end_tenant_id})" if deps.principal.end_tenant_id else "")
+        + ". Tools only return items this caller may use.",
+        f"Concepts in this model: {names}" + (f", and {more} more" if more > 0 else "") + ".",
+    ]
+    return "\n".join(lines)
+
+
+def _concept_by_name(deps: ChatAgentDeps, name: str) -> ConceptDetail | None:
+    wanted = name.strip().casefold()
+    for concept in deps.target.context.concepts_detail:
+        if concept["name"].casefold() == wanted:
+            return concept
+    return None
+
+
+def _concept_names(deps: ChatAgentDeps) -> list[str]:
+    return [c["name"] for c in deps.target.context.concepts_detail]
+
+
+@chat_agent.tool
+async def search_ontology(
+    ctx: RunContext[ChatAgentDeps], query: str, limit: int = 8
+) -> dict[str, Any]:
+    """Search the business model for concepts, terms/synonyms, certified metrics, and rules.
+
+    Args:
+        query: Business words to look for, e.g. "revenue per customer" or "churned accounts".
+        limit: Maximum number of items to return (1-20).
+    """
+    hits = await ctx.deps.search.search(query, max(1, min(limit, _MAX_SEARCH_RESULTS)))
+    return {
+        "query": query,
+        "items": [
+            {"id": h.id, "kind": h.kind, "name": h.name, "summary": h.summary, "status": h.status}
+            for h in hits
+        ],
+    }
+
+
+@chat_agent.tool
+async def describe_concept(ctx: RunContext[ChatAgentDeps], name: str) -> dict[str, Any]:
+    """Describe one concept: its table and columns, parent and subtypes, metrics, rules, and joins.
+
+    Args:
+        name: Exact concept name as returned by `search_ontology`.
+    """
+    deps = ctx.deps
+    context = deps.target.context
+    concept = _concept_by_name(deps, name)
+    if concept is None:
+        return {"error": f"No concept named '{name}'.", "available_concepts": _concept_names(deps)}
+
+    concept_name = concept["name"]
+    return {
+        "concept": concept,
+        "columns": context.table_columns.get(concept["table"], {}),
+        "subtypes": [
+            {"name": c["name"], "filter": c["subtype_filter"]}
+            for c in context.concepts_detail
+            if c["parent"] == concept_name
+        ],
+        "metrics": [m for m in context.metrics_detail if m.get("concept") == concept_name],
+        "business_rules": [
+            r for r in context.rules_detail if concept_name in r.get("applies_to", [])
+        ],
+        "relationships": [
+            rel
+            for rel in context.relationships_detail
+            if concept_name in (rel["from"], rel["to"])
+        ],
+    }
+
+
+@chat_agent.tool
+async def find_join_path(
+    ctx: RunContext[ChatAgentDeps], from_concept: str, to_concept: str
+) -> dict[str, Any]:
+    """Return the shortest chain of verified joins connecting two concepts.
+
+    Args:
+        from_concept: Starting concept name.
+        to_concept: Concept to reach.
+    """
+    deps = ctx.deps
+    start, end = _concept_by_name(deps, from_concept), _concept_by_name(deps, to_concept)
+    if start is None or end is None:
+        return {"error": "Unknown concept name.", "available_concepts": _concept_names(deps)}
+
+    relationships = deps.target.context.relationships_detail
+    adjacency = build_adjacency((rel["from"], rel["to"]) for rel in relationships)
+    path = shortest_path(adjacency, start["name"], {end["name"]}, max_hops=_MAX_JOIN_HOPS)
+    if path is None:
+        return {
+            "path": [],
+            "joins": [],
+            "note": f"No verified join path within {_MAX_JOIN_HOPS} hops. Do not guess a join.",
+        }
+
+    joins: list[RelationshipDetail] = []
+    for left, right in zip(path, path[1:], strict=False):
+        edge = next(
+            (rel for rel in relationships if {rel["from"], rel["to"]} == {left, right}),
+            None,
+        )
+        if edge is not None:
+            joins.append(edge)
+    return {"path": path, "joins": joins}
+
+
+@chat_agent.tool
+async def list_golden_examples(
+    ctx: RunContext[ChatAgentDeps], question: str, limit: int = 3
+) -> list[dict[str, Any]]:
+    """Return verified question/SQL pairs most similar to `question`, for reuse.
+
+    Args:
+        question: The user's question, in their words.
+        limit: Maximum number of examples (1-10).
+    """
+    examples = await ctx.deps.search.similar_examples(question, max(1, min(limit, 10)))
+    return [
+        {
+            "question": ex.question,
+            "dialect": ex.dialect,
+            "audience": "b2b2b_exposed" if ex.execution_mode == "b2b2b" else "internal_only",
+            "sql": ex.certified_sql,
+        }
+        for ex in examples
+    ]
+
+
 @chat_agent.tool
 async def inspect_ontology(ctx: RunContext[ChatAgentDeps], question: str) -> dict[str, Any]:
-    """Retrieve audience-filtered ontology concepts, rules, joins, and run the Decision API gate."""
-    principal = ctx.deps.principal
-    onto_ctx = build_demo_retrieval_context(principal.execution_mode)
-    decision_engine = DecisionEngine(model=ctx.deps.decision_model)
-    gate = await decision_engine.evaluate_candidates_and_gate(
+    """Check that a question is a safe read and answerable, scoring the best-matching items."""
+    deps = ctx.deps
+    principal = deps.principal
+    context = deps.target.context
+    candidates = await deps.search.search(question, get_settings().retrieval_top_k)
+    gate = await deps.decision_engine.evaluate_candidates_and_gate(
         question=question,
-        candidates=onto_ctx.candidates,
+        candidates=candidates or context.candidates,
     )
-
+    relevant = set(gate.relevant_candidate_ids) or {c.id for c in candidates}
     return {
         "execution_mode": principal.execution_mode,
         "end_tenant_id": principal.end_tenant_id,
         "decision_model": gate.decision_model,
         "answerability": gate.answerability,
-        "target_dialect": gate.target_dialect,
+        "target_dialect": deps.fixed_dialect or gate.target_dialect,
         "is_safe_read_intent": gate.is_safe_read_intent,
         "relevant_candidate_ids": gate.relevant_candidate_ids,
         "candidate_scores": {k: round(v, 3) for k, v in gate.candidate_scores.items()},
-        "concepts": onto_ctx.concepts_detail,
-        "business_rules": onto_ctx.rules_detail,
-        "metrics": onto_ctx.metrics_detail,
-        "relationships": onto_ctx.relationships_detail,
+        "concepts": [c for c in context.concepts_detail if c["id"] in relevant],
+        "business_rules": [r for r in context.rules_detail if r.get("id") in relevant],
+        "metrics": [m for m in context.metrics_detail if m["id"] in relevant],
     }
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if hasattr(value, "__float__"):
+        return float(value)
+    return str(value)
 
 
 @chat_agent.tool
@@ -105,24 +273,33 @@ async def execute_governed_sql(
     concepts_used: list[str] | None = None,
     rules_used: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Validate SQL through the fail-closed sqlglot CTE-Shadowing Guard, execute read-only, and return Generative UI data."""
+    """Validate SQL through the fail-closed CTE-shadowing guard, run it read-only, return results."""
     t0 = time.perf_counter()
-    principal = ctx.deps.principal
-    policy = get_demo_airline_policy(dialect)
+    deps = ctx.deps
+    principal = deps.principal
+    # A source-bound chat always runs in its source's dialect, whatever the model asked for.
+    run_dialect: Dialect = deps.fixed_dialect or dialect
+    provenance: dict[str, Any] = {
+        "execution_mode": principal.execution_mode,
+        "end_tenant_id": principal.end_tenant_id,
+        "concepts_considered": concepts_used or [],
+        "rules_applied": rules_used or [],
+    }
 
     try:
         guarded = guard_and_rewrite_sql(
             sql,
-            dialect=dialect,
+            dialect=run_dialect,
             execution_mode=principal.execution_mode,
-            policy=policy,
+            policy=deps.target.policy_for(run_dialect),
             claims=principal.claims,
+            source_catalog=deps.target.context.source_catalog,
         )
     except SqlGuardError as exc:
         return {
             "status": "blocked",
             "title": title,
-            "dialect": dialect,
+            "dialect": run_dialect,
             "visualization": "table",
             "error": str(exc),
             "generated_sql": sql,
@@ -130,10 +307,7 @@ async def execute_governed_sql(
             "columns": [],
             "rows": [],
             "provenance": {
-                "execution_mode": principal.execution_mode,
-                "end_tenant_id": principal.end_tenant_id,
-                "concepts_considered": concepts_used or [],
-                "rules_applied": rules_used or [],
+                **provenance,
                 "scoped_tables": [],
                 "bound_params": {},
                 "execution_ms": int((time.perf_counter() - t0) * 1000),
@@ -145,49 +319,26 @@ async def execute_governed_sql(
     status_val: Literal["answered", "sql_preview_only"] = "sql_preview_only"
     exec_note: str | None = None
 
-    if ctx.deps.execute_query:
-        settings = get_settings()
+    if deps.execute_query:
         try:
-            if dialect == "postgres":
-                conn = PostgresConnector(dsn=settings.sample_postgres_dsn)
-            else:
-                conn = ClickHouseConnector(
-                    host=settings.sample_clickhouse_host,
-                    port=settings.sample_clickhouse_port,
-                    username=settings.sample_clickhouse_user,
-                    password=settings.sample_clickhouse_password.get_secret_value(),
-                    database=settings.sample_clickhouse_database,
-                )
-            columns, raw_rows = await conn.execute_readonly(
+            columns, raw_rows = await deps.target.connector_for(run_dialect).execute_readonly(
                 guarded.guarded_sql,
                 guarded.bound_params,
-                timeout_seconds=settings.query_timeout_seconds,
+                timeout_seconds=get_settings().query_timeout_seconds,
             )
-            rows = [
-                {
-                    k: (
-                        v
-                        if isinstance(v, (str, int, float, bool)) or v is None
-                        else float(v)
-                        if hasattr(v, "__float__")
-                        else str(v)
-                    )
-                    for k, v in r.items()
-                }
-                for r in raw_rows
-            ]
+            rows = [{k: _json_safe(v) for k, v in r.items()} for r in raw_rows]
             status_val = "answered"
         except (psycopg.Error, ClickHouseError, OSError, TimeoutError) as exc:
-            logger.warning("Chat agent target %s execution unavailable: %s", dialect, exc)
+            logger.warning("Chat agent %s execution failed: %s", run_dialect, type(exc).__name__)
             exec_note = (
-                f"Live {dialect} execution unavailable ({type(exc).__name__}); "
-                "showing verified CTE-shadowed SQL."
+                "The database could not run this query; showing the verified SQL. "
+                "You can rephrase the question or try again."
             )
 
     return {
         "status": status_val,
         "title": title,
-        "dialect": dialect,
+        "dialect": run_dialect,
         "visualization": visualization,
         "x_key": x_key,
         "y_key": y_key,
@@ -197,62 +348,10 @@ async def execute_governed_sql(
         "columns": columns,
         "rows": rows,
         "provenance": {
-            "execution_mode": principal.execution_mode,
-            "end_tenant_id": principal.end_tenant_id,
-            "concepts_considered": concepts_used or [],
-            "rules_applied": rules_used or [],
+            **provenance,
             "scoped_tables": guarded.scoped_tables,
             "bound_params": guarded.bound_params,
             "scoped_sql_hash": guarded.scoped_sql_hash,
             "execution_ms": int((time.perf_counter() - t0) * 1000),
         },
     }
-
-
-@chat_agent.tool
-async def list_golden_examples(ctx: RunContext[ChatAgentDeps]) -> list[dict[str, Any]]:
-    """Return certified Golden SQL Q&A patterns matching the caller's audience scope."""
-    examples = [
-        {
-            "question": "What first class bookings have at-risk connections?",
-            "dialect": "postgres",
-            "audience": "b2b2b_exposed",
-            "sql": (
-                "SELECT b.booking_ref, p.full_name, f1.flight_number AS leg1, f2.flight_number AS leg2, "
-                "f1.dest_airport AS hub, "
-                "ROUND(EXTRACT(EPOCH FROM (f2.departure_time - f1.arrival_time)) / 60) AS connection_minutes, "
-                "a.min_connection_minutes "
-                "FROM tbl_booking b "
-                "JOIN tbl_passenger p ON p.id = b.passenger_id "
-                "JOIN tbl_booking_segments s1 ON s1.booking_id = b.id AND s1.segment_order = 1 "
-                "JOIN tbl_booking_segments s2 ON s2.booking_id = b.id AND s2.segment_order = 2 "
-                "JOIN tbl_flight f1 ON f1.id = s1.flight_id "
-                "JOIN tbl_flight f2 ON f2.id = s2.flight_id "
-                "JOIN ref_airports a ON a.airport_code = f1.dest_airport "
-                "WHERE b.cabin_class = 'FIRST' "
-                "AND EXTRACT(EPOCH FROM (f2.departure_time - f1.arrival_time)) / 60 < a.min_connection_minutes"
-            ),
-        },
-        {
-            "question": "What are the average flight delay minutes by delay reason?",
-            "dialect": "clickhouse",
-            "audience": "b2b2b_exposed",
-            "sql": (
-                "SELECT delay_reason, count() AS event_count, round(avg(delay_minutes), 1) AS avg_delay_min "
-                "FROM flight_delay_events GROUP BY delay_reason ORDER BY avg_delay_min DESC"
-            ),
-        },
-        {
-            "question": "Show platform gross margin and MRR by airline",
-            "dialect": "postgres",
-            "audience": "internal_only",
-            "sql": (
-                "SELECT airline_org_id, platform_mrr_usd, infra_cost_usd, "
-                "(platform_mrr_usd - infra_cost_usd) AS gross_margin_usd "
-                "FROM internal_billing ORDER BY gross_margin_usd DESC"
-            ),
-        },
-    ]
-    if ctx.deps.principal.execution_mode == "b2b2b":
-        return [e for e in examples if e["audience"] == "b2b2b_exposed"]
-    return examples

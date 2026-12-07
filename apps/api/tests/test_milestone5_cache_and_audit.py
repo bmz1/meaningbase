@@ -19,6 +19,7 @@ from app.llm.decisions import (
 )
 from app.sql_engine.ask_pipeline import run_governed_ask
 from app.sql_engine.cache import CachedQueryResult, TwoTierSemanticCache
+from app.sql_engine.demo_target import DemoAirlineSqlSynthesizer, build_demo_ask_target
 
 
 @pytest.mark.asyncio
@@ -43,6 +44,8 @@ async def test_two_tier_cache_shares_template_but_isolates_tenant_claims_and_row
     res_a = await run_governed_ask(
         question="What first class bookings have at-risk connections?",
         principal=p_skyline,
+        target=build_demo_ask_target("b2b2b"),
+        synthesizer=DemoAirlineSqlSynthesizer(),
         execute_query=False,
         cache_client=cache,
     )
@@ -53,6 +56,8 @@ async def test_two_tier_cache_shares_template_but_isolates_tenant_claims_and_row
     res_b = await run_governed_ask(
         question="What first class bookings have at-risk connections?",
         principal=p_nordic,
+        target=build_demo_ask_target("b2b2b"),
+        synthesizer=DemoAirlineSqlSynthesizer(),
         execute_query=False,
         cache_client=cache,
     )

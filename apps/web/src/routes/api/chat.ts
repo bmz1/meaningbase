@@ -23,6 +23,10 @@ export const Route = createFileRoute('/api/chat')({
         if (decisionModel) {
           headers['X-Decision-Model'] = decisionModel
         }
+        const ontologyVersion = request.headers.get('X-Ontology-Version')
+        if (ontologyVersion) {
+          headers['X-Ontology-Version'] = ontologyVersion
+        }
 
         let upstream: Response
         try {

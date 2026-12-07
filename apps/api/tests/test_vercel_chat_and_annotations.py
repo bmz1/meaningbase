@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 from uuid import uuid4
 
 import pytest
@@ -12,13 +12,20 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
 from app.auth.security import Principal
+from app.llm.decisions import DecisionEngine, GeminiDecisionProvider
+from app.llm.providers import LlmClient
 from app.main import app
 from app.sql_engine.chat_agent import (
     ChatAgentDeps,
+    describe_concept,
     execute_governed_sql,
+    find_join_path,
     inspect_ontology,
     list_golden_examples,
+    search_ontology,
 )
+from app.sql_engine.demo_target import build_demo_ask_target
+from app.sql_engine.ontology_search import InMemoryOntologySearch
 
 client = TestClient(app)
 
@@ -37,16 +44,26 @@ def _make_principal(
     )
 
 
+def _make_deps(principal: Principal, *, execute_query: bool = True) -> ChatAgentDeps:
+    target = build_demo_ask_target(principal.execution_mode)
+    return ChatAgentDeps(
+        principal=principal,
+        target=target,
+        search=InMemoryOntologySearch(target.context),
+        decision_engine=DecisionEngine(provider_client=GeminiDecisionProvider("")),
+        source_label="Sample airline data",
+        execute_query=execute_query,
+    )
+
+
 def _make_run_ctx(deps: ChatAgentDeps) -> RunContext[ChatAgentDeps]:
     return RunContext(deps=deps, model=TestModel(), usage=RunUsage())
 
 
 @pytest.mark.asyncio
 async def test_inspect_ontology_filters_b2b2b_audience() -> None:
-    internal_ctx = _make_run_ctx(ChatAgentDeps(principal=_make_principal("internal")))
-    b2b_ctx = _make_run_ctx(
-        ChatAgentDeps(principal=_make_principal("b2b2b", end_tenant_id="skyline_air"))
-    )
+    internal_ctx = _make_run_ctx(_make_deps(_make_principal("internal")))
+    b2b_ctx = _make_run_ctx(_make_deps(_make_principal("b2b2b", end_tenant_id="skyline_air")))
 
     internal_out = await inspect_ontology(
         internal_ctx, "Show platform gross margin and MRR by airline"
@@ -60,16 +77,62 @@ async def test_inspect_ontology_filters_b2b2b_audience() -> None:
 
     assert b2b_out["execution_mode"] == "b2b2b"
     assert b2b_out["end_tenant_id"] == "skyline_air"
+    assert b2b_out["concepts"]
     assert all(c.get("audience") == "b2b2b_exposed" for c in b2b_out["concepts"])
+
+
+@pytest.mark.asyncio
+async def test_search_ontology_never_returns_internal_items_to_b2b2b() -> None:
+    internal_ctx = _make_run_ctx(_make_deps(_make_principal("internal")))
+    b2b_ctx = _make_run_ctx(_make_deps(_make_principal("b2b2b", end_tenant_id="skyline_air")))
+
+    internal_hits = await search_ontology(internal_ctx, "platform MRR margin")
+    b2b_hits = await search_ontology(b2b_ctx, "platform MRR margin")
+
+    assert any("MRR" in item["name"] for item in internal_hits["items"])
+    assert not any("MRR" in item["name"] for item in b2b_hits["items"])
+
+
+@pytest.mark.asyncio
+async def test_describe_concept_and_join_path_use_verified_relationships() -> None:
+    ctx = _make_run_ctx(_make_deps(_make_principal("internal")))
+    concepts = ctx.deps.target.context.concepts_detail
+    relationships = ctx.deps.target.context.relationships_detail
+    assert relationships, "sample ontology should ship verified joins"
+    edge = relationships[0]
+
+    described = await describe_concept(ctx, edge["from"].upper())
+    assert described["concept"]["name"] == edge["from"]
+    assert edge in described["relationships"]
+
+    path = await find_join_path(ctx, edge["from"], edge["to"])
+    assert path["path"] == [edge["from"], edge["to"]]
+    assert path["joins"] == [edge]
+
+    unknown = await describe_concept(ctx, "Not A Concept")
+    assert "error" in unknown
+    assert unknown["available_concepts"] == [c["name"] for c in concepts]
+
+
+@pytest.mark.asyncio
+async def test_find_join_path_reports_missing_path_instead_of_guessing() -> None:
+    ctx = _make_run_ctx(_make_deps(_make_principal("internal")))
+    names = [c["name"] for c in ctx.deps.target.context.concepts_detail]
+    linked = {r["from"] for r in ctx.deps.target.context.relationships_detail} | {
+        r["to"] for r in ctx.deps.target.context.relationships_detail
+    }
+    isolated = next((n for n in names if n not in linked), None)
+    if isolated is None:
+        pytest.skip("every sample concept is joined")
+    result = await find_join_path(ctx, isolated, next(iter(linked)))
+    assert result["joins"] == []
+    assert "Do not guess" in result["note"]
 
 
 @pytest.mark.asyncio
 async def test_execute_governed_sql_blocks_internal_table_in_b2b2b() -> None:
     b2b_ctx = _make_run_ctx(
-        ChatAgentDeps(
-            principal=_make_principal("b2b2b", end_tenant_id="skyline_air"),
-            execute_query=False,
-        )
+        _make_deps(_make_principal("b2b2b", end_tenant_id="skyline_air"), execute_query=False)
     )
     result = await execute_governed_sql(
         b2b_ctx,
@@ -86,10 +149,7 @@ async def test_execute_governed_sql_blocks_internal_table_in_b2b2b() -> None:
 @pytest.mark.asyncio
 async def test_execute_governed_sql_injects_cte_shadowing_for_b2b2b() -> None:
     b2b_ctx = _make_run_ctx(
-        ChatAgentDeps(
-            principal=_make_principal("b2b2b", end_tenant_id="skyline_air"),
-            execute_query=False,
-        )
+        _make_deps(_make_principal("b2b2b", end_tenant_id="skyline_air"), execute_query=False)
     )
     result = await execute_governed_sql(
         b2b_ctx,
@@ -107,20 +167,22 @@ async def test_execute_governed_sql_injects_cte_shadowing_for_b2b2b() -> None:
 
 @pytest.mark.asyncio
 async def test_list_golden_examples_respects_b2b2b_audience() -> None:
-    internal_ctx = _make_run_ctx(ChatAgentDeps(principal=_make_principal("internal")))
-    b2b_ctx = _make_run_ctx(
-        ChatAgentDeps(principal=_make_principal("b2b2b", end_tenant_id="nordic_wings"))
-    )
-    internal_items = await list_golden_examples(internal_ctx)
-    b2b_items = await list_golden_examples(b2b_ctx)
+    internal_ctx = _make_run_ctx(_make_deps(_make_principal("internal")))
+    b2b_ctx = _make_run_ctx(_make_deps(_make_principal("b2b2b", end_tenant_id="nordic_wings")))
+    question = "Show platform gross margin and MRR by airline"
 
+    internal_items = await list_golden_examples(internal_ctx, question, limit=10)
+    b2b_items = await list_golden_examples(b2b_ctx, question, limit=10)
+
+    assert internal_items[0]["question"] == question
     assert any(item["audience"] == "internal_only" for item in internal_items)
+    assert b2b_items
     assert all(item["audience"] == "b2b2b_exposed" for item in b2b_items)
+    assert all("internal_billing" not in item["sql"] for item in b2b_items)
 
 
-def test_vercel_ai_chat_endpoint_streams_sdk_v7_protocol() -> None:
-    """Verify POST /v1/chat/vercel streams native Vercel AI SDK v7 UI message events."""
-    payload = {
+def _chat_payload() -> dict[str, object]:
+    return {
         "id": "test-chat-1",
         "trigger": "submit-message",
         "messages": [
@@ -137,11 +199,17 @@ def test_vercel_ai_chat_endpoint_streams_sdk_v7_protocol() -> None:
         ],
     }
 
-    with patch(
-        "app.api.chat_routes.build_pydantic_model",
-        return_value=(TestModel(call_tools=[]), None),
+
+def test_vercel_ai_chat_endpoint_streams_sdk_v7_protocol() -> None:
+    """Verify POST /v1/chat/vercel streams native Vercel AI SDK v7 UI message events."""
+    with (
+        patch.object(LlmClient, "is_configured", new_callable=PropertyMock, return_value=True),
+        patch(
+            "app.api.chat_routes.build_pydantic_model",
+            return_value=(TestModel(call_tools=[]), None),
+        ),
     ):
-        resp = client.post("/v1/chat/vercel", json=payload)
+        resp = client.post("/v1/chat/vercel", json=_chat_payload())
 
     assert resp.status_code == 200
     assert resp.headers.get("x-vercel-ai-ui-message-stream") == "v1"
@@ -149,6 +217,46 @@ def test_vercel_ai_chat_endpoint_streams_sdk_v7_protocol() -> None:
     assert "data:" in body
     assert '"type":"text-delta"' in body or '"type": "text-delta"' in body
     assert "[DONE]" in body
+
+
+def test_vercel_ai_chat_runs_every_ontology_tool() -> None:
+    """TestModel calls each tool once; every tool must succeed against the sample target."""
+    with (
+        patch.object(LlmClient, "is_configured", new_callable=PropertyMock, return_value=True),
+        patch(
+            "app.api.chat_routes.build_pydantic_model",
+            return_value=(TestModel(), None),
+        ),
+    ):
+        resp = client.post("/v1/chat/vercel", json=_chat_payload())
+
+    assert resp.status_code == 200
+    for tool in (
+        "search_ontology",
+        "describe_concept",
+        "find_join_path",
+        "list_golden_examples",
+        "inspect_ontology",
+        "execute_governed_sql",
+    ):
+        assert tool in resp.text
+    assert '"type":"tool-output-error"' not in resp.text
+
+
+def test_vercel_ai_chat_requires_a_generation_model() -> None:
+    with patch.object(LlmClient, "is_configured", new_callable=PropertyMock, return_value=False):
+        resp = client.post("/v1/chat/vercel", json=_chat_payload())
+    assert resp.status_code == 503
+    assert "generation model" in resp.json()["detail"]
+
+
+def test_vercel_ai_chat_rejects_unknown_version() -> None:
+    resp = client.post(
+        "/v1/chat/vercel",
+        json=_chat_payload(),
+        headers={"X-Ontology-Version": str(uuid4())},
+    )
+    assert resp.status_code in (404, 503)
 
 
 def test_annotations_routes_forbid_b2b2b_end_tenant_mutations() -> None:

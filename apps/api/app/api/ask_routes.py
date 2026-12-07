@@ -7,26 +7,20 @@ import logging
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.ask_targets import AskPlan, build_ask_plan
 from app.auth.security import CurrentPrincipal, Principal
-from app.config import get_settings
-from app.connectors.base import DatabaseConnector
-from app.db.models import DataSource, OntologyVersion, ProvenanceLedger, TenantIsolationPolicy
+from app.db.models import OntologyVersion, ProvenanceLedger
 from app.db.session import AsyncSessionLocal, DbSession, set_workspace_rls_context
-from app.llm.decisions import DecisionEngine, GeminiDecisionProvider
-from app.llm.providers import GoogleLlmProvider, LlmClient
-from app.llm.reranking import OpenRouterReranker
-from app.llm.workspace_models import get_workspace_models
-from app.ontology.service import build_connector, build_tenant_policy_spec, ensure_workspace
+from app.ontology.service import ensure_workspace
 from app.sql_engine.ask_pipeline import AskResponse, run_governed_ask, stream_governed_ask
-from app.sql_engine.guard import Dialect, TenantPolicySpec
-from app.sql_engine.retriever import RetrievedOntologyContext, retrieve_ontology_context_from_db
+from app.sql_engine.guard import Dialect
 
 __all__ = ["AskRequest", "ProvenanceItem", "ask_router"]
 
@@ -57,58 +51,6 @@ class ProvenanceItem(BaseModel):
     execution_ms: int | None
     status: str
     created_at: str
-
-
-async def _resolve_version_context(
-    db: AsyncSession,
-    principal: Principal,
-    version_id: UUID,
-) -> tuple[RetrievedOntologyContext, TenantPolicySpec, DatabaseConnector, Dialect]:
-    """Load persisted ontology context, policy, and target connector for an explicit version_id."""
-    try:
-        await set_workspace_rls_context(db, principal.workspace_id)
-        version = await db.get(OntologyVersion, version_id)
-    except (SQLAlchemyError, OSError) as exc:
-        logger.warning("Database error loading ontology version %s: %s", version_id, exc)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Internal ontology store unavailable; cannot resolve requested version_id.",
-        ) from exc
-
-    if version is None or version.workspace_id != principal.workspace_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ontology version '{version_id}' not found.",
-        )
-
-    if principal.execution_mode == "b2b2b" and version.status != "published":
-        raise HTTPException(status_code=404, detail="Published model not found.")
-
-    try:
-        source = await db.get(DataSource, version.data_source_id)
-        if source is None or source.workspace_id != principal.workspace_id:
-            raise HTTPException(status_code=503, detail="The model's data source is unavailable.")
-        dialect: Dialect = "clickhouse" if source.dialect == "clickhouse" else "postgres"
-        connector = build_connector(source)
-        policy = TenantPolicySpec()
-        if principal.execution_mode == "b2b2b":
-            policy_row = await db.scalar(
-                select(TenantIsolationPolicy).where(
-                    TenantIsolationPolicy.data_source_id == version.data_source_id,
-                    TenantIsolationPolicy.workspace_id == principal.workspace_id,
-                )
-            )
-            if not policy_row or not policy_row.b2b2b_enabled or not policy_row.table_rules_json:
-                raise HTTPException(status_code=403, detail="Customer access is disabled.")
-            policy = build_tenant_policy_spec(policy_row)
-        context = await retrieve_ontology_context_from_db(
-            db, version.id, execution_mode=principal.execution_mode, source_id=source.id
-        )
-    except (SQLAlchemyError, OSError, ValueError) as exc:
-        logger.warning("Failed to assemble context for ontology version %s (%s)", version_id, type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Failed to load the model and its data source.") from exc
-
-    return context, policy, connector, dialect
 
 
 async def _persist_provenance(
@@ -150,21 +92,16 @@ async def _persist_provenance(
             await db.rollback()
 
 
-async def _get_model_clients(
-    db: AsyncSession, workspace_id: UUID, decision_override: str | None
-) -> tuple[LlmClient, DecisionEngine | None, OpenRouterReranker | None]:
-    models = await get_workspace_models(db, workspace_id)
-    generation = LlmClient("sql_gen", override_slug=models.generation_model)
-    decision = None
-    if models.decision_model is not None and decision_override is None:
-        decision = DecisionEngine(model=models.decision_model, provider="openrouter")
-        if not decision.is_configured:
-            raise HTTPException(status_code=503, detail="The workspace decision model needs an OpenRouter API key.")
-    reranker = (
-        OpenRouterReranker(models.rerank_model, get_settings().openrouter_api_key.get_secret_value())
-        if models.rerank_model else None
+async def _plan_for(db: AsyncSession, principal: Principal, req: AskRequest) -> AskPlan:
+    return await build_ask_plan(
+        db,
+        principal,
+        question=req.question,
+        version_id=req.version_id,
+        sample=req.sample and req.version_id is None,
+        dialect=req.dialect,
+        decision_override=req.decision_model,
     )
-    return generation, decision, reranker
 
 
 @ask_router.post("/v1/ask", response_model=AskResponse)
@@ -174,36 +111,17 @@ async def ask_question(
     db: DbSession,
 ) -> AskResponse:
     """Answer a natural-language question via Ontology + Decision Gate + sqlglot CTE-Shadow Guard."""
-    onto_ctx = None
-    policy_override = None
-    connector = None
-    sample = req.sample and req.version_id is None
-    version_key = "sample-airline-v1" if sample else "demo-v1"
-    dialect = req.dialect
-    llm_client = LlmClient("sql_gen", provider_client=GoogleLlmProvider("")) if sample else None
-    decision = DecisionEngine(provider_client=GeminiDecisionProvider("")) if sample else None
-    reranker = None
-
-    if req.version_id is not None:
-        onto_ctx, policy_override, connector, dialect = await _resolve_version_context(
-            db, principal, req.version_id
-        )
-        llm_client, decision, reranker = await _get_model_clients(db, principal.workspace_id, req.decision_model)
-        version_key = f"v-{req.version_id}"
-
+    plan = await _plan_for(db, principal, req)
     response = await run_governed_ask(
         question=req.question,
         principal=principal,
-        dialect_override=dialect,
+        target=plan.target,
+        synthesizer=plan.synthesizer,
+        dialect_override=plan.dialect,
         execute_query=req.execute_query,
-        context=onto_ctx,
-        policy_override=policy_override,
         decision_model_override=req.decision_model,
-        ontology_version_key=version_key,
-        connector=connector,
-        llm_client=llm_client,
-        decision_engine=decision,
-        reranker=reranker,
+        decision_engine=plan.decision_engine,
+        reranker=plan.reranker,
     )
 
     await _persist_provenance(db, principal=principal, req=req, response=response)
@@ -217,22 +135,7 @@ async def ask_question_stream(
     db: DbSession,
 ) -> StreamingResponse:
     """SSE stream emitting progressive tool traces, text deltas, and final AskResponse."""
-    onto_ctx = None
-    policy_override = None
-    connector = None
-    sample = req.sample and req.version_id is None
-    version_key = "sample-airline-v1" if sample else "demo-v1"
-    dialect = req.dialect
-    llm_client = LlmClient("sql_gen", provider_client=GoogleLlmProvider("")) if sample else None
-    decision = DecisionEngine(provider_client=GeminiDecisionProvider("")) if sample else None
-    reranker = None
-
-    if req.version_id is not None:
-        onto_ctx, policy_override, connector, dialect = await _resolve_version_context(
-            db, principal, req.version_id
-        )
-        llm_client, decision, reranker = await _get_model_clients(db, principal.workspace_id, req.decision_model)
-        version_key = f"v-{req.version_id}"
+    plan = await _plan_for(db, principal, req)
 
     async def _on_complete(final_resp: AskResponse) -> None:
         async with AsyncSessionLocal() as audit_session:
@@ -247,16 +150,13 @@ async def ask_question_stream(
         stream_governed_ask(
             question=req.question,
             principal=principal,
-            dialect_override=dialect,
+            target=plan.target,
+            synthesizer=plan.synthesizer,
+            dialect_override=plan.dialect,
             execute_query=req.execute_query,
-            context=onto_ctx,
-            policy_override=policy_override,
             decision_model_override=req.decision_model,
-            ontology_version_key=version_key,
-            connector=connector,
-            llm_client=llm_client,
-            decision_engine=decision,
-            reranker=reranker,
+            decision_engine=plan.decision_engine,
+            reranker=plan.reranker,
             on_complete=_on_complete,
         ),
         media_type="text/event-stream",
