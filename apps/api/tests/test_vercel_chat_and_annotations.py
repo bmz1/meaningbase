@@ -9,22 +9,24 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.usage import RunUsage
 
 from app.auth.security import Principal
 from app.llm.decisions import DecisionEngine, GeminiDecisionProvider
 from app.llm.providers import LlmClient
 from app.main import app
-from app.sql_engine.chat_agent import (
-    ChatAgentDeps,
+from app.sql_engine.chat_agent import ChatAgentDeps
+from app.sql_engine.demo_target import build_demo_ask_target
+from app.sql_engine.governed_sql_capability import execute_governed_sql, governed_sql_capability
+from app.sql_engine.ontology_capability import (
     describe_concept,
-    execute_governed_sql,
     find_join_path,
     inspect_ontology,
     list_golden_examples,
+    ontology_capability,
     search_ontology,
 )
-from app.sql_engine.demo_target import build_demo_ask_target
 from app.sql_engine.ontology_search import InMemoryOntologySearch
 
 client = TestClient(app)
@@ -179,6 +181,32 @@ async def test_list_golden_examples_respects_b2b2b_audience() -> None:
     assert b2b_items
     assert all(item["audience"] == "b2b2b_exposed" for item in b2b_items)
     assert all("internal_billing" not in item["sql"] for item in b2b_items)
+
+
+@pytest.mark.asyncio
+async def test_capabilities_bundle_their_tools_and_instructions() -> None:
+    ctx = _make_run_ctx(_make_deps(_make_principal("b2b2b", end_tenant_id="skyline_air")))
+
+    ontology_toolset = ontology_capability.get_toolset()
+    sql_toolset = governed_sql_capability.get_toolset()
+    assert isinstance(ontology_toolset, AbstractToolset)
+    assert isinstance(sql_toolset, AbstractToolset)
+    ontology_tools = await ontology_toolset.get_tools(ctx)
+    sql_tools = await sql_toolset.get_tools(ctx)
+    assert set(ontology_tools) == {
+        "search_ontology",
+        "describe_concept",
+        "find_join_path",
+        "list_golden_examples",
+        "inspect_ontology",
+    }
+    assert set(sql_tools) == {"execute_governed_sql"}
+
+    instructions = ontology_capability.get_instructions()
+    assert instructions is not None
+    summary = next(i for i in instructions if callable(i))(ctx)
+    assert "Caller scope: b2b2b (customer skyline_air)" in summary
+    assert "Platform MRR" not in summary
 
 
 def _chat_payload() -> dict[str, object]:
